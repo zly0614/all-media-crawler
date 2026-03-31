@@ -1,0 +1,32 @@
+{
+  "sites": {
+    "news.cn": {
+      "searchUrl": "https://so.news.cn/?keyword={query}",
+      "encoding": "utf-8"
+    },
+    "people.com.cn": {
+      "searchUrl": "https://search.people.cn/s?keyword={query}",
+      "encoding": "utf-8"
+    },
+    "paper.people.com.cn": {
+      "searchUrl": "http://paper.people.com.cn/",
+      "encoding": "utf-8"
+    },
+    "cctv.com": {
+      "searchUrl": "https://search.cctv.com/search.php?qtext={query}&type=web",
+      "encoding": "gbk"
+    },
+    "chinanews.com.cn": {
+      "searchUrl": "https://sou.chinanews.com/search.do?q={query}",
+      "encoding": "utf-8"
+    },
+    "sohu.com": {
+      "searchUrl": "https://search.sohu.com/?keyword={query}",
+      "encoding": "utf-8"
+    },
+    "weibo.com": {
+      "searchUrl": "https://s.weibo.com/weibo?q={query}",
+      "encoding": "utf-8"
+    }
+  }
+}
