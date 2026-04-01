@@ -1,7 +1,7 @@
 {
   "query": "小麦",
   "topic": "小麦",
-  "sources": "news.cn,weibo.com,douyin.com",
+  "sources": "cctv.com",
   "output_root": "output",
   "continue_on_error": true,
   "continuous": true,

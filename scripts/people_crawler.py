@@ -22,6 +22,12 @@ from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.append(str(ROOT_DIR))
+
+from scripts.output_overview import load_existing_overview, resolve_output_dir
+
 
 USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
@@ -235,18 +241,21 @@ def extract_people_detail_content(detail: Dict[str, object], fallback_url: str) 
 
 
 def save_output(topic: str, urls: List[str], articles: List[Article], output_root: str = "", output_subdir: str = "") -> Dict[str, str]:
-    base = Path(output_root) if output_root else Path.cwd()
-    safe_topic = sanitize_path_part(topic)
-    topic_dir = (base / Path(output_subdir)) if output_subdir else (base / safe_topic)
+    existing_records, existing_urls, _, _, used_titles = load_existing_overview(topic, output_root=output_root, output_subdir=output_subdir)
+    topic_dir = resolve_output_dir(topic, output_root=output_root, output_subdir=output_subdir)
     topic_dir.mkdir(parents=True, exist_ok=True)
 
     date_label = datetime.now().strftime("%Y-%m-%d")
+    safe_topic = sanitize_path_part(topic)
     urls_path = topic_dir / f"{date_label}-{safe_topic}-site-search-urls.txt"
     json_path = topic_dir / f"{date_label}-{safe_topic}.json"
-    urls_path.write_text("\n".join(urls), encoding="utf-8")
+    merged_urls = list(existing_urls)
+    for url in urls:
+        if url and url not in merged_urls:
+            merged_urls.append(url)
+    urls_path.write_text("\n".join(merged_urls), encoding="utf-8")
 
-    payload = []
-    used_titles: Set[str] = set()
+    payload = list(existing_records)
     title_dirs: Dict[str, str] = {}
     for article in articles:
         record = {
@@ -313,19 +322,26 @@ def save_output(topic: str, urls: List[str], articles: List[Article], output_roo
 def run(args: argparse.Namespace) -> int:
     session = make_session()
     topic = args.topic or args.query or "people"
+    existing_records, existing_urls, seen_discovered, seen_titles, _ = load_existing_overview(
+        topic,
+        output_root=args.output_root,
+        output_subdir=args.output_subdir,
+    )
+    existing_count = len(existing_records)
     target_count = max(1, args.limit)
     page = 1
     total_pages = 0
     page_limit = float("inf") if args.crawl_all_pages else max(1, math.ceil(target_count / DEFAULT_SEARCH_PAGE_SIZE))
 
-    discovered_urls: List[str] = []
-    seen_discovered: Set[str] = set()
+    discovered_urls: List[str] = list(existing_urls)
     articles: List[Article] = []
-    seen_titles: Set[str] = set()
     crawl_attempt = 0
     actual_page_size = DEFAULT_SEARCH_PAGE_SIZE
 
-    while len(articles) < target_count and page <= page_limit:
+    if existing_count:
+        print(f"检测到本地已有文章: {existing_count}，将按总览增量模式继续抓取。")
+
+    while existing_count + len(articles) < target_count and page <= page_limit:
         try:
             search_items, detected_total_pages, total_results = discover_people_search_articles(session, args.query, args.timeout, page)
         except Exception as exc:
@@ -363,7 +379,7 @@ def run(args: argparse.Namespace) -> int:
             break
 
         for item in new_items:
-            if len(articles) >= target_count:
+            if existing_count + len(articles) >= target_count:
                 break
             crawl_attempt += 1
             print(f"[crawl {crawl_attempt}] {item['url']}")
@@ -406,8 +422,8 @@ def run(args: argparse.Namespace) -> int:
         time.sleep(0.4)
 
     print(f"候选URL(同来源去重后): {len(discovered_urls)}")
-    print(f"图文抓取成功: {len(articles)}/{target_count}")
-    if not articles:
+    print(f"图文抓取成功: {existing_count + len(articles)}/{target_count}")
+    if not articles and existing_count == 0:
         print("没有抓到有效文章。")
         return 4
 

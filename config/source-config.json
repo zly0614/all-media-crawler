@@ -50,8 +50,6 @@
     "category": "news_cn",
     "timeout": 45,
     "delay_ms": 1200,
-    "limit": 100,
-    "browser_headless": false,
-    "browser_wait_ms": 4000
+    "limit": 100
   }
 }

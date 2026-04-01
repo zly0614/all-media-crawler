@@ -18,6 +18,12 @@ from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup
 
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.append(str(ROOT_DIR))
+
+from scripts.output_overview import load_existing_overview, resolve_output_dir
+
 
 HEADERS = {
     "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8",
@@ -186,18 +192,21 @@ def save_output(
     output_root: str = "",
     output_subdir: str = "",
 ) -> Dict[str, str]:
-    skill_root = Path(__file__).resolve().parents[1]
-    base = Path(output_root) if output_root else Path.cwd()
+    existing_records, existing_urls, _, _, used_titles = load_existing_overview(topic, output_root=output_root, output_subdir=output_subdir)
     safe_topic = sanitize_path_part(topic)
-    topic_dir = (base / Path(output_subdir)) if output_subdir else (base / safe_topic)
+    topic_dir = resolve_output_dir(topic, output_root=output_root, output_subdir=output_subdir)
     topic_dir.mkdir(parents=True, exist_ok=True)
 
     date_label = datetime.now().strftime("%Y-%m-%d")
     urls_path = topic_dir / f"{date_label}-{safe_topic}-site-search-urls.txt"
     json_path = topic_dir / f"{date_label}-{safe_topic}.json"
-    urls_path.write_text("\n".join(urls), encoding="utf-8")
+    merged_urls = list(existing_urls)
+    for url in urls:
+        if url and url not in merged_urls:
+            merged_urls.append(url)
+    urls_path.write_text("\n".join(merged_urls), encoding="utf-8")
 
-    payload = []
+    payload = list(existing_records)
     for article in articles:
         payload.append(
             {
@@ -221,7 +230,6 @@ def save_output(
         )
     json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    used_titles: set[str] = set()
     title_dirs: Dict[str, str] = {}
     for article in articles:
         base_title = re.sub(r"[^\w\u4e00-\u9fff-]+", "_", article.title)[:64] or article.id
@@ -300,10 +308,18 @@ def run(args: argparse.Namespace) -> int:
         return 1
 
     session = make_session()
+    existing_records, existing_urls, seen_urls, _, _ = load_existing_overview(
+        topic,
+        output_root=args.output_root,
+        output_subdir=args.output_subdir,
+    )
+    existing_count = len(existing_records)
     articles: List[Article] = []
-    discovered_urls: List[str] = []
-    seen_urls: set[str] = set()
+    discovered_urls: List[str] = list(existing_urls)
     total_days = iter_dates(start_day, end_day)
+
+    if existing_count:
+        print(f"检测到本地已有文章: {existing_count}，将按总览增量模式继续抓取。")
 
     for day in total_days:
         page_urls = get_page_list(session, day, args.timeout)
@@ -337,16 +353,16 @@ def run(args: argparse.Namespace) -> int:
                 discovered_urls.append(article_url)
                 articles.append(article)
                 print(f"[ok] {article_id} {article.title.splitlines()[0]}")
-                if args.limit > 0 and len(articles) >= args.limit:
+                if args.limit > 0 and existing_count + len(articles) >= args.limit:
                     break
                 time.sleep(max(0, args.delay_ms) / 1000.0)
 
-            if args.limit > 0 and len(articles) >= args.limit:
+            if args.limit > 0 and existing_count + len(articles) >= args.limit:
                 break
-        if args.limit > 0 and len(articles) >= args.limit:
+        if args.limit > 0 and existing_count + len(articles) >= args.limit:
             break
 
-    if not articles:
+    if not articles and existing_count == 0:
         print("没有抓到有效文章。")
         return 4
 

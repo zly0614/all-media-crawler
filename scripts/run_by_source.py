@@ -75,6 +75,11 @@ def default_l2_cookie_file(source: str) -> Path:
     return skill_root / "config" / "cookies" / f"{sanitize_path_part(source)}.txt"
 
 
+def default_source_cookie_file(source: str) -> Path:
+    skill_root = Path(__file__).resolve().parents[1]
+    return skill_root / "config" / "cookies" / f"{sanitize_path_part(source)}.txt"
+
+
 def parse_sources(raw: str) -> List[str]:
     out: List[str] = []
     for s in (raw or "").split(","):
@@ -377,9 +382,12 @@ def build_news_cn_command(
     timeout = str(override.get("timeout", args.timeout))
     delay_ms = str(override.get("delay_ms", args.delay_ms))
     limit = str(override.get("limit", args.limit))
-    browser_headless = str(override.get("browser_headless", "false")).lower()
-    browser_executable = str(override.get("browser_executable", "")).strip()
-    browser_wait_ms = str(override.get("browser_wait_ms", 4000))
+    cookie = str(override.get("cookie", "")).strip()
+    cookie_file = str(override.get("cookie_file", "")).strip()
+    if not cookie and not cookie_file:
+        default_cookie_path = default_source_cookie_file("news.cn")
+        if default_cookie_path.exists():
+            cookie_file = str(default_cookie_path)
     cmd = [
         sys.executable,
         str(crawler_path),
@@ -393,13 +401,11 @@ def build_news_cn_command(
         delay_ms,
         "--limit",
         limit,
-        "--browser-headless",
-        browser_headless,
-        "--browser-wait-ms",
-        browser_wait_ms,
     ]
-    if browser_executable:
-        cmd.extend(["--browser-executable", browser_executable])
+    if cookie:
+        cmd.extend(["--cookie", cookie])
+    elif cookie_file:
+        cmd.extend(["--cookie-file", cookie_file])
     if output_root:
         cmd.extend(["--output-root", output_root])
     if output_subdir:

@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -38,6 +38,12 @@ from requests.adapters import HTTPAdapter
 from requests.exceptions import SSLError
 from urllib3.util.retry import Retry
 import urllib3
+
+ROOT_DIR = Path(__file__).resolve().parents[3]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.append(str(ROOT_DIR))
+
+from scripts.output_overview import load_existing_overview, resolve_output_dir
 
 
 DEFAULT_SITE_SEARCH = {
@@ -199,6 +205,10 @@ def sanitize_path_part(name: str) -> str:
     cleaned = re.sub(r'[\\/:*?"<>|]+', "_", (name or "").strip())
     cleaned = re.sub(r"\s+", "_", cleaned)
     return cleaned or "unknown"
+
+
+def normalize_title_for_dedup(title: str) -> str:
+    return re.sub(r"[^\w\u4e00-\u9fff]+", "", clean_text(title).lower())
 
 
 def detect_meta_charset(raw: bytes) -> Optional[str]:
@@ -799,6 +809,38 @@ def discover_urls_for_site(
     soup = BeautifulSoup(html, "html.parser")
     found: List[str] = []
     seen: Set[str] = set()
+
+    if domain == "cctv.com":
+        for a in soup.find_all("a"):
+            href = (a.get("href") or "").strip()
+            if not href:
+                continue
+            if href.startswith("//"):
+                href = "https:" + href
+            elif href.startswith("/"):
+                href = urljoin(search_url, href)
+            if "link_p.php" not in href or "targetpage=" not in href:
+                continue
+            try:
+                parsed = urlparse(href)
+                target = clean_text(parse_qs(parsed.query).get("targetpage", [""])[0])
+            except Exception:
+                target = ""
+            if not target or not target.startswith("http"):
+                continue
+            if not is_same_domain(target, domain):
+                continue
+            if looks_like_search_page(target):
+                continue
+            if is_video_or_live_url(target):
+                continue
+            if target in seen:
+                continue
+            seen.add(target)
+            found.append(target)
+            if len(found) >= per_site_limit:
+                return found
+
     for a in soup.find_all("a"):
         href = (a.get("href") or "").strip()
         if not href:
@@ -840,18 +882,21 @@ def save_output(
     output_root: str = "",
     output_subdir: str = "",
 ) -> Dict[str, str]:
-    skill_root = Path(__file__).resolve().parents[3]
-    base = Path(output_root) if output_root else Path.cwd()
+    existing_records, existing_urls, _, _, used_titles = load_existing_overview(topic, output_root=output_root, output_subdir=output_subdir)
     safe_topic = sanitize_path_part(topic)
-    topic_dir = (base / Path(output_subdir)) if output_subdir else (base / safe_topic)
+    topic_dir = resolve_output_dir(topic, output_root=output_root, output_subdir=output_subdir)
     topic_dir.mkdir(parents=True, exist_ok=True)
 
     date = datetime.now().strftime("%Y-%m-%d")
     urls_path = topic_dir / f"{date}-{safe_topic}-site-search-urls.txt"
     json_path = topic_dir / f"{date}-{safe_topic}.json"
-    urls_path.write_text("\n".join(urls), encoding="utf-8")
+    merged_urls = list(existing_urls)
+    for url in urls:
+        if url and url not in merged_urls:
+            merged_urls.append(url)
+    urls_path.write_text("\n".join(merged_urls), encoding="utf-8")
 
-    json_payload = []
+    json_payload = list(existing_records)
     for a in articles:
         json_payload.append(
             {
@@ -875,7 +920,6 @@ def save_output(
     json_path.write_text(json.dumps(json_payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
     title_dirs: Dict[str, str] = {}
-    used_titles: Set[str] = set()
     for a in articles:
         base_title = re.sub(r"[^\w\u4e00-\u9fff-]+", "_", a.title)[:64] or "untitled"
         folder_name = base_title
@@ -1013,17 +1057,26 @@ def run(args) -> int:
     if sites:
         print("站点:", ", ".join(sites))
 
+    existing_records, existing_overview_urls, overview_seen_urls, overview_seen_titles, _ = load_existing_overview(
+        topic,
+        output_root=args.output_root,
+        output_subdir=args.output_subdir,
+    )
+    existing_count = len(existing_records)
     target_count = max(1, args.limit)
-    discovered_urls: List[str] = []
-    seen_urls: Set[str] = load_seen_urls(args.seen_urls_file)
+    discovered_urls: List[str] = list(existing_overview_urls)
+    seen_urls: Set[str] = load_seen_urls(args.seen_urls_file) | set(overview_seen_urls)
     seen_urls_changed = False
     source_discovered_urls: Dict[str, Set[str]] = {}
     source_crawled_urls: Dict[str, Set[str]] = {}
     articles: List[Article] = []
     crawl_attempt = 0
 
+    if existing_count:
+        print(f"检测到本地已有文章: {existing_count}，将按总览增量模式继续抓取。")
+
     def try_crawl_url(url: str, domain_hint: str = "") -> bool:
-        nonlocal articles, crawl_attempt, seen_urls_changed
+        nonlocal articles, crawl_attempt, seen_urls_changed, overview_seen_titles
         host = (urlparse(url).hostname or "").lower()
         source = domain_hint or host
         source_crawled_urls.setdefault(source, set())
@@ -1067,7 +1120,13 @@ def run(args) -> int:
             full_text=parsed["full_text"],
             images=parsed["images"],
         )
+        title_key = normalize_title_for_dedup(art.title)
+        if title_key and title_key in overview_seen_titles:
+            print("  跳过: 标题重复")
+            return False
         articles.append(art)
+        if title_key:
+            overview_seen_titles.add(title_key)
         if url not in seen_urls:
             seen_urls.add(url)
             seen_urls_changed = True
@@ -1079,7 +1138,7 @@ def run(args) -> int:
         input_urls = read_urls_file(args.urls_file)
         print(f"使用URL文件: {args.urls_file}")
         for u in input_urls:
-            if len(articles) >= target_count:
+            if existing_count + len(articles) >= target_count:
                 break
             if u in seen_urls:
                 continue
@@ -1135,7 +1194,7 @@ def run(args) -> int:
                         break
 
                     for u in new_urls:
-                        if len(articles) >= target_count:
+                        if existing_count + len(articles) >= target_count:
                             break
                         discovered_urls.append(u)
                         try_crawl_url(u, domain_hint=site)
@@ -1145,8 +1204,8 @@ def run(args) -> int:
 
             page = 1
             stagnant_rounds = 0
-            while len(articles) < target_count and page <= args.max_fetch_rounds:
-                remaining = target_count - len(articles)
+            while existing_count + len(articles) < target_count and page <= args.max_fetch_rounds:
+                remaining = target_count - existing_count - len(articles)
                 # web_fetch 单次有限制：超过上限时自动分轮补抓直到达到目标或无新结果。
                 batch_fetch_limit = min(
                     args.web_fetch_limit,
@@ -1181,7 +1240,7 @@ def run(args) -> int:
                 stagnant_rounds = 0
 
                 for u in new_urls:
-                    if len(articles) >= target_count:
+                    if existing_count + len(articles) >= target_count:
                         break
                     discovered_urls.append(u)
                     try_crawl_url(u, domain_hint=site)
@@ -1190,12 +1249,12 @@ def run(args) -> int:
                 time.sleep(0.4)
 
     print(f"候选URL(同来源去重后): {len(discovered_urls)}")
-    print(f"图文抓取成功: {len(articles)}/{target_count}")
+    print(f"图文抓取成功: {existing_count + len(articles)}/{target_count}")
 
     if seen_urls_changed:
         save_seen_urls(args.seen_urls_file, seen_urls)
 
-    if not articles:
+    if not articles and existing_count == 0:
         print("没有抓到有效文章。")
         return 4
 
