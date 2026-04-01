@@ -841,7 +841,7 @@ def save_output(
     output_subdir: str = "",
 ) -> Dict[str, str]:
     skill_root = Path(__file__).resolve().parents[3]
-    base = Path(output_root) if output_root else (skill_root / "output")
+    base = Path(output_root) if output_root else Path.cwd()
     safe_topic = sanitize_path_part(topic)
     topic_dir = (base / Path(output_subdir)) if output_subdir else (base / safe_topic)
     topic_dir.mkdir(parents=True, exist_ok=True)
@@ -1230,7 +1230,7 @@ def main():
     parser.add_argument("--max-fetch-rounds", type=int, default=12, help="单来源最大抓取轮次")
     parser.add_argument("--max-stagnant-rounds", type=int, default=2, help="连续无新URL轮次上限")
     parser.add_argument("--candidate-multiplier", type=int, default=2, help="候选放大倍数（用于补齐图文目标）")
-    parser.add_argument("--output-root", default="", help="统一输出根目录（默认: 技能根目录/output）")
+    parser.add_argument("--output-root", default="", help="统一输出根目录（默认: 当前执行路径）")
     parser.add_argument("--output-subdir", default="", help="输出根目录下的附加子目录（可选）")
     parser.add_argument("--crawl-all-pages", action="store_true", help="对支持分页的来源遍历所有存在页码")
     parser.add_argument("--allow-multi-site", action="store_true", help="允许一次抓取多个来源（默认关闭）")

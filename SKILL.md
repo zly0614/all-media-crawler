@@ -50,6 +50,12 @@ description: 分类媒体爬虫路由技能。人民网、人民日报各走专�
 4. 达标判定使用“去重后 content 数量”
 5. 特殊来源通过 `--source-config` 做单独覆盖
 
+主入口也支持参数文件：
+
+- `--params-file config/run_by_source.params.example.json`
+- 参数文件提供默认值
+- 命令行同名参数优先覆盖参数文件
+
 去重规则补充：
 
 - 主键去重：id/url 等主键相同视为重复
@@ -161,6 +167,12 @@ L2 平台（如 `weibo.com`、`xhs`、`douyin`、`zhihu` 等）建议优先使�
 - `l2_cookie_file`: cookie 文件路径（文件内容为 cookie 字符串）
 - `l2_cookie_env`: cookie 环境变量名（脚本读取该变量值）
 
+默认固定方案：
+
+- 优先把 L2 cookie 放到 `config/cookies/<source>.txt`
+- 例如：`config/cookies/weibo.com.txt`
+- 如果 `source-config` 未显式配置 cookie，脚本会自动尝试这个默认文件
+
 示例：
 
 ```json
@@ -169,7 +181,7 @@ L2 平台（如 `weibo.com`、`xhs`、`douyin`、`zhihu` 等）建议优先使�
     "route": "l2",
     "platform": "wb",
     "l2_lt": "cookie",
-    "l2_cookie_file": "C:/path/to/weibo.cookie.txt"
+    "l2_cookie_file": "config/cookies/weibo.com.txt"
   }
 }
 ```

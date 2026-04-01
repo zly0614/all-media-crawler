@@ -187,7 +187,7 @@ def save_output(
     output_subdir: str = "",
 ) -> Dict[str, str]:
     skill_root = Path(__file__).resolve().parents[1]
-    base = Path(output_root) if output_root else (skill_root / "output")
+    base = Path(output_root) if output_root else Path.cwd()
     safe_topic = sanitize_path_part(topic)
     topic_dir = (base / Path(output_subdir)) if output_subdir else (base / safe_topic)
     topic_dir.mkdir(parents=True, exist_ok=True)
@@ -373,7 +373,7 @@ def main() -> None:
     parser.add_argument("--topic", default="", help="主题名称")
     parser.add_argument("--start-date", default="", help="开始日期 YYYY-MM-DD")
     parser.add_argument("--end-date", default="", help="结束日期 YYYY-MM-DD")
-    parser.add_argument("--output-root", default="", help="统一输出根目录")
+    parser.add_argument("--output-root", default="", help="统一输出根目录（默认：当前执行路径）")
     parser.add_argument("--output-subdir", default="", help="输出根目录下的附加子目录")
     parser.add_argument("--timeout", type=int, default=30, help="请求超时秒")
     parser.add_argument("--delay-ms", type=int, default=900, help="抓取间隔毫秒")

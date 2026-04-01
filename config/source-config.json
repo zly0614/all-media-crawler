@@ -1,0 +1,57 @@
+{
+  "weibo.com": {
+    "route": "l2",
+    "platform": "wb",
+    "l2_lt": "cookie"
+  },
+  "douyin.com": {
+    "route": "l2",
+    "platform": "dy",
+    "l2_lt": "cookie"
+  },
+  "xiaohongshu.com": {
+    "route": "l2",
+    "platform": "xhs",
+    "l2_lt": "cookie"
+  },
+  "zhihu.com": {
+    "route": "l2",
+    "platform": "zhihu",
+    "l2_lt": "cookie"
+  },
+  "kuaishou": {
+    "route": "l2",
+    "platform": "ks",
+    "l2_lt": "cookie"
+  },
+  "bilibili.com": {
+    "route": "l2",
+    "platform": "bili",
+    "l2_lt": "cookie"
+  },
+  "tieba": {
+    "route": "l2",
+    "platform": "tieba",
+    "l2_lt": "cookie"
+  },
+  "people.com.cn": {
+    "route": "people",
+    "category": "people",
+    "timeout": 45,
+    "delay_ms": 1200,
+    "limit": 100
+  },
+  "paper.people.com.cn": {
+    "route": "paper_people",
+    "category": "paper_people"
+  },
+  "news.cn": {
+    "route": "news_cn",
+    "category": "news_cn",
+    "timeout": 45,
+    "delay_ms": 1200,
+    "limit": 100,
+    "browser_headless": false,
+    "browser_wait_ms": 4000
+  }
+}

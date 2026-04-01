@@ -1,0 +1,21 @@
+{
+  "query": "小麦",
+  "topic": "小麦",
+  "sources": "news.cn,weibo.com,douyin.com",
+  "output_root": "output",
+  "continue_on_error": true,
+  "continuous": true,
+  "required_per_source": 10,
+  "limit": 500,
+  "per_site_limit": 10,
+  "l1_web_fetch_limit": 20,
+  "l1_max_fetch_rounds": 12,
+  "l1_max_stagnant_rounds": 2,
+  "l1_candidate_multiplier": 2,
+  "timeout": 30,
+  "delay_ms": 900,
+  "window_start_date": "",
+  "window_end_date": "",
+  "window_size_days": 7,
+  "source_config": "config/source-config.json"
+}

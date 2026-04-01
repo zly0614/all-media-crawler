@@ -1,5 +1,42 @@
 # All Media Crawler
 
+## 快速开始
+
+最常用的是统一入口：
+
+```bash
+conda run -n test python scripts/run_by_source.py --params-file config/run_by_source.params.example.json
+```
+
+只看路由，不实际执行：
+
+```bash
+conda run -n test python scripts/run_by_source.py --params-file config/run_by_source.params.example.json --dry-run
+```
+
+临时覆盖参数文件里的某个值：
+
+```bash
+conda run -n test python scripts/run_by_source.py --params-file config/run_by_source.params.example.json --topic 覆盖测试 --dry-run
+```
+
+如果你不用参数文件，也可以直接传命令行参数：
+
+```bash
+conda run -n test python scripts/run_by_source.py --query 人工智能 --topic 人工智能 --sources people.com.cn,news.cn,weibo.com --output-root output --continue-on-error
+```
+
+运行前最常改的文件：
+
+- [run_by_source.params.example.json](/c:/Users/diit/.openclaw/workspace/skills/all-media-crawler/config/run_by_source.params.example.json)
+  - 统一入口默认参数
+- [source-config.example.json](/c:/Users/diit/.openclaw/workspace/skills/all-media-crawler/config/source-config.example.json)
+  - 来源级路由、L2 平台、cookie 登录方式
+- [cookies](/c:/Users/diit/.openclaw/workspace/skills/all-media-crawler/config/cookies)
+  - L2 cookie 默认目录，例如 `config/cookies/weibo.com.txt`
+
+## 概览
+
 这是一个统一媒体抓取技能，内部包含四类来源脚本：
 
 - `people`：`scripts/people_crawler.py`
@@ -42,12 +79,43 @@
 
 ## 输出约定
 
-无论是 L1 还是 L2，输出都应统一落到技能根目录的 `output/` 下。
+无论是 L1 还是 L2，输出目录都支持通过 `--output-root` 传入。
+
+如果不传，默认输出到“当前执行路径”。
 
 推荐统一传：
 
 ```text
 --output-root output
+```
+
+L2 需要 cookie 登录的来源，默认统一放到：
+
+```text
+config/cookies/<source>.txt
+```
+
+例如：
+
+```text
+config/cookies/weibo.com.txt
+```
+
+统一入口也支持参数文件：
+
+```text
+--params-file config/run_by_source.params.example.json
+```
+
+规则是：
+
+- 参数文件提供默认值
+- 命令行同名参数优先覆盖参数文件
+
+来源级路由、平台和 cookie 登录方式建议放在：
+
+```text
+config/source-config.example.json
 ```
 
 现在顶层调度脚本会按“主题 -> 来源分类 -> 具体来源”组织目录：
@@ -86,7 +154,7 @@ output/
 3. 如果来源有明显反爬、需要单独策略，就为它单独建脚本并单独建分类。
 4. 如果来源本身属于原 L2 平台型来源，归入 `self_media`。
 
-这样做的好处是：
+显式传目录的好处是：
 
 - 结果集中，便于查看
 - 主题下可以直接按来源分类浏览
@@ -403,6 +471,12 @@ Linux:
 conda run -n test python scripts/run_by_source.py --query ai --topic test-router --sources people.com.cn,weibo.com,zhihu.com --output-root output --dry-run
 ```
 
+使用参数文件：
+
+```bash
+conda run -n test python scripts/run_by_source.py --params-file config/run_by_source.params.example.json --dry-run
+```
+
 ### 2. 单独测试人民网
 
 Windows:
@@ -498,6 +572,8 @@ conda run -n test python scripts/run_by_source.py --query ai --topic test-mixed 
 
 - `--query`
   - 搜索关键词
+- `--params-file`
+  - 运行参数 JSON 文件；命令行参数优先级更高
 - `--topic`
   - 输出主题名
 - `--sources`
@@ -622,7 +698,7 @@ reference/workflow-complex/scripts/MediaCrawler
 含义：
 
 - 当前 L2 来源要求 cookie 登录
-- 但 `source-config` 里没有提供 cookie
+- 但 `source-config` 里没有提供 cookie，且默认文件也不存在
 
 解决：
 
@@ -630,6 +706,9 @@ reference/workflow-complex/scripts/MediaCrawler
   - `l2_cookie`
   - 或 `l2_cookie_file`
   - 或 `l2_cookie_env`
+- 或按统一规范放到：
+  - `config/cookies/<source>.txt`
+  - 例如 `config/cookies/weibo.com.txt`
 
 ### 4. `source=... missing L2 platform`
 
@@ -706,6 +785,8 @@ reference/workflow-complex/scripts/MediaCrawler
 
 - `category` 用于控制 `output/<topic>/<category>/<source>/` 这一层来源分类目录。
 - `route` 目前可用值包括 `people`、`l1`、`paper_people`、`l2`。
+- L2 cookie 默认统一放在 `config/cookies/<source>.txt`。
+- 如果不传 `--output-root`，输出默认写到当前执行路径。
 - 不配置 `category` 时，脚本会按默认规则自动归类。
 
 ## 相关文档

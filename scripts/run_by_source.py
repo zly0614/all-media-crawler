@@ -6,6 +6,8 @@ Route crawler tasks by source.
 
 - people route:
   scripts/people_crawler.py
+- news_cn route:
+  scripts/news_cn_crawler.py
 - paper_people route:
   scripts/paper_people_crawler.py
 - public_sites route:
@@ -51,15 +53,26 @@ L2_SOURCE_PLATFORM_MAP = {
 
 SOURCE_CATEGORY_MAP = {
     "people.com.cn": "people",
+    "news.cn": "news_cn",
     "paper.people.com.cn": "paper_people",
 }
 
 SOURCE_CATEGORY_LABELS = {
     "people": "people",
+    "news_cn": "news_cn",
     "paper_people": "paper_people",
     "public_sites": "public_sites",
     "self_media": "self_media",
 }
+
+
+def default_output_root() -> Path:
+    return Path.cwd()
+
+
+def default_l2_cookie_file(source: str) -> Path:
+    skill_root = Path(__file__).resolve().parents[1]
+    return skill_root / "config" / "cookies" / f"{sanitize_path_part(source)}.txt"
 
 
 def parse_sources(raw: str) -> List[str]:
@@ -89,6 +102,45 @@ def load_source_config(path: str) -> Dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def load_params_file(path: str) -> Dict[str, Any]:
+    if not path:
+        return {}
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"params file does not exist: {path}")
+    data = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("params file must be a JSON object")
+    return data
+
+
+def collect_cli_dests(parser: argparse.ArgumentParser, argv: List[str]) -> set[str]:
+    cli_dests: set[str] = set()
+    option_map: Dict[str, str] = {}
+    for action in parser._actions:
+        for opt in action.option_strings:
+            option_map[opt] = action.dest
+
+    for token in argv:
+        if not token.startswith("--"):
+            continue
+        option = token.split("=", 1)[0]
+        dest = option_map.get(option)
+        if dest:
+            cli_dests.add(dest)
+    return cli_dests
+
+
+def apply_params_file(args: argparse.Namespace, params: Dict[str, Any], cli_dests: set[str]) -> argparse.Namespace:
+    for key, value in params.items():
+        if not hasattr(args, key):
+            continue
+        if key in cli_dests or key == "params_file":
+            continue
+        setattr(args, key, value)
+    return args
+
+
 def resolve_route(source: str, override: Dict[str, Any]) -> Tuple[str, str]:
     forced = str(override.get("route", "")).strip().lower()
     if forced == "l2":
@@ -96,6 +148,8 @@ def resolve_route(source: str, override: Dict[str, Any]) -> Tuple[str, str]:
         return "l2", platform
     if forced == "people":
         return "people", ""
+    if forced == "news_cn":
+        return "news_cn", ""
     if forced == "paper_people":
         return "paper_people", ""
     if forced == "l1":
@@ -103,6 +157,8 @@ def resolve_route(source: str, override: Dict[str, Any]) -> Tuple[str, str]:
 
     if source == "people.com.cn":
         return "people", ""
+    if source == "news.cn":
+        return "news_cn", ""
     if source == "paper.people.com.cn":
         return "paper_people", ""
     platform = L2_SOURCE_PLATFORM_MAP.get(source, "")
@@ -221,6 +277,10 @@ def build_l2_command(
     cookie = str(override.get("l2_cookie", "")).strip()
     cookie_file = str(override.get("l2_cookie_file", "")).strip()
     cookie_env = str(override.get("l2_cookie_env", "")).strip()
+    if not cookie and not cookie_file and not cookie_env:
+        default_cookie_path = default_l2_cookie_file(source)
+        if default_cookie_path.exists():
+            cookie_file = str(default_cookie_path)
     if cookie:
         cmd.extend(["--cookie", cookie])
     elif cookie_file:
@@ -297,6 +357,49 @@ def build_people_command(
         "--limit",
         limit,
     ]
+    if output_root:
+        cmd.extend(["--output-root", output_root])
+    if output_subdir:
+        cmd.extend(["--output-subdir", output_subdir])
+    if crawl_all_pages:
+        cmd.append("--crawl-all-pages")
+    return cmd
+
+
+def build_news_cn_command(
+    args: argparse.Namespace,
+    override: Dict[str, Any],
+    crawler_path: Path,
+    output_root: str = "",
+    output_subdir: str = "",
+    crawl_all_pages: bool = False,
+) -> List[str]:
+    timeout = str(override.get("timeout", args.timeout))
+    delay_ms = str(override.get("delay_ms", args.delay_ms))
+    limit = str(override.get("limit", args.limit))
+    browser_headless = str(override.get("browser_headless", "false")).lower()
+    browser_executable = str(override.get("browser_executable", "")).strip()
+    browser_wait_ms = str(override.get("browser_wait_ms", 4000))
+    cmd = [
+        sys.executable,
+        str(crawler_path),
+        "--query",
+        args.query,
+        "--topic",
+        args.topic,
+        "--timeout",
+        timeout,
+        "--delay-ms",
+        delay_ms,
+        "--limit",
+        limit,
+        "--browser-headless",
+        browser_headless,
+        "--browser-wait-ms",
+        browser_wait_ms,
+    ]
+    if browser_executable:
+        cmd.extend(["--browser-executable", browser_executable])
     if output_root:
         cmd.extend(["--output-root", output_root])
     if output_subdir:
@@ -599,10 +702,11 @@ def parse_l1_success_count(output: str) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Multi-source crawler router with source classification")
-    parser.add_argument("--query", required=True, help="search query")
+    parser.add_argument("--params-file", default="", help="JSON file for run parameters")
+    parser.add_argument("--query", default="", help="search query")
     parser.add_argument("--topic", default="", help="topic name (default=query)")
-    parser.add_argument("--sources", required=True, help="comma-separated sources")
-    parser.add_argument("--output-root", default="", help="unified output root")
+    parser.add_argument("--sources", default="", help="comma-separated sources")
+    parser.add_argument("--output-root", default="", help="unified output root (default: current working directory)")
     parser.add_argument("--per-site-limit", type=int, default=10, help="L1 candidate URLs per source per round")
     parser.add_argument("--limit", type=int, default=50, help="L1 target records per source")
     parser.add_argument("--l1-web-fetch-limit", type=int, default=20, help="L1 max candidate URLs fetched per round")
@@ -627,7 +731,17 @@ def main() -> int:
     parser.add_argument("--retry-interval-sec", type=int, default=3, help="retry interval in non-continuous mode")
     parser.add_argument("--continue-on-error", action="store_true", help="continue to next source on failure")
     parser.add_argument("--dry-run", action="store_true", help="print commands only")
+    cli_dests = collect_cli_dests(parser, sys.argv[1:])
     args = parser.parse_args()
+    params = load_params_file(args.params_file)
+    args = apply_params_file(args, params, cli_dests)
+
+    if not args.query:
+        print("Missing required parameter: --query or params-file.query")
+        return 1
+    if not args.sources:
+        print("Missing required parameter: --sources or params-file.sources")
+        return 1
 
     args.topic = args.topic or args.query
     sources = parse_sources(args.sources)
@@ -638,12 +752,13 @@ def main() -> int:
     cfg = load_source_config(args.source_config)
     l1_crawler = Path(__file__).resolve().parents[1] / "reference" / "workflow-simple" / "scripts" / "site_search_crawler.py"
     people_crawler = Path(__file__).resolve().parents[1] / "scripts" / "people_crawler.py"
+    news_cn_crawler = Path(__file__).resolve().parents[1] / "scripts" / "news_cn_crawler.py"
     paper_people_crawler = Path(__file__).resolve().parents[1] / "scripts" / "paper_people_crawler.py"
     default_l2_project = str(
         (Path(__file__).resolve().parents[1] / "reference" / "workflow-complex" / "scripts" / "MediaCrawler").resolve()
     )
     l2_project_path = args.l2_project_path or os.environ.get("PROJECT_PATH", "") or default_l2_project
-    out_root = Path(args.output_root) if args.output_root else (Path(__file__).resolve().parents[1] / "output")
+    out_root = Path(args.output_root) if args.output_root else default_output_root()
     windows = build_time_windows(args.window_start_date, args.window_end_date, args.window_size_days)
 
     total = len(sources)
@@ -677,9 +792,12 @@ def main() -> int:
                         str(override.get(k, "")).strip()
                         for k in ("l2_cookie", "l2_cookie_file", "l2_cookie_env")
                     )
-                    if not has_cookie_cfg:
+                    if not has_cookie_cfg and not default_l2_cookie_file(source).exists():
                         failed += 1
-                        print(f"\n[{idx}/{total}] source={source} uses cookie login but no cookie config found")
+                        print(
+                            f"\n[{idx}/{total}] source={source} uses cookie login but no cookie config found "
+                            f"(expected default file: {default_l2_cookie_file(source)})"
+                        )
                         if not args.continue_on_error:
                             return 2
                         continue
@@ -692,6 +810,18 @@ def main() -> int:
                     args,
                     override,
                     people_crawler,
+                    output_root=str((out_root / sanitize_path_part(args.topic)).resolve()),
+                    output_subdir=str(Path(category) / sanitize_path_part(source)),
+                    crawl_all_pages=args.continuous,
+                )
+                l2_save_path = ""
+                cwd = None
+            elif route == "news_cn":
+                l1_count += 1
+                cmd = build_news_cn_command(
+                    args,
+                    override,
+                    news_cn_crawler,
                     output_root=str((out_root / sanitize_path_part(args.topic)).resolve()),
                     output_subdir=str(Path(category) / sanitize_path_part(source)),
                     crawl_all_pages=args.continuous,
@@ -771,6 +901,10 @@ def main() -> int:
                         run_cmd = set_cli_arg(run_cmd, "--topic", args.topic)
                         run_cmd = set_cli_flag(run_cmd, "--crawl-all-pages", source == "people.com.cn" and continuous_mode)
                     elif route == "people":
+                        run_cmd = set_cli_arg(run_cmd, "--query", window_query)
+                        run_cmd = set_cli_arg(run_cmd, "--topic", args.topic)
+                        run_cmd = set_cli_flag(run_cmd, "--crawl-all-pages", continuous_mode)
+                    elif route == "news_cn":
                         run_cmd = set_cli_arg(run_cmd, "--query", window_query)
                         run_cmd = set_cli_arg(run_cmd, "--topic", args.topic)
                         run_cmd = set_cli_flag(run_cmd, "--crawl-all-pages", continuous_mode)

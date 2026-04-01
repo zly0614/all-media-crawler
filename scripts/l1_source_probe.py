@@ -112,7 +112,7 @@ def main() -> int:
     parser.add_argument("--source", required=True, help="source domain to test with the shared L1 script")
     parser.add_argument("--query", required=True, help="probe query")
     parser.add_argument("--topic", default="", help="optional output topic name")
-    parser.add_argument("--output-root", default="", help="probe output root (default: output/_l1_probe_runs)")
+    parser.add_argument("--output-root", default="", help="probe output root (default: current working directory/_l1_probe_runs)")
     parser.add_argument("--report-dir", default="", help="report directory (default: output/_l1_probe_reports)")
     parser.add_argument("--limit", type=int, default=10, help="target article count for the probe run")
     parser.add_argument("--min-articles", type=int, default=3, help="minimum article count to treat L1 as viable")
@@ -128,8 +128,8 @@ def main() -> int:
     args = parser.parse_args()
 
     skill_root = Path(__file__).resolve().parents[1]
-    output_root = Path(args.output_root) if args.output_root else (skill_root / "output" / "_l1_probe_runs")
-    report_dir = Path(args.report_dir) if args.report_dir else (skill_root / "output" / "_l1_probe_reports")
+    output_root = Path(args.output_root) if args.output_root else (Path.cwd() / "_l1_probe_runs")
+    report_dir = Path(args.report_dir) if args.report_dir else (Path.cwd() / "_l1_probe_reports")
     topic = args.topic or build_probe_topic(args.source, args.query)
     cmd = build_command(args, topic, output_root)
 
