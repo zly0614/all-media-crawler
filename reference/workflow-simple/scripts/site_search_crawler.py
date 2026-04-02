@@ -43,7 +43,7 @@ ROOT_DIR = Path(__file__).resolve().parents[3]
 if str(ROOT_DIR) not in sys.path:
     sys.path.append(str(ROOT_DIR))
 
-from scripts.output_overview import load_existing_overview, resolve_output_dir
+from scripts.output_overview import load_existing_overview, resolve_output_dir, write_source_summary
 
 
 DEFAULT_SITE_SEARCH = {
@@ -300,6 +300,17 @@ def normalize_mojibake_text(text: str) -> str:
 
 
 def decode_html(raw: bytes, preferred: str, header_encoding: Optional[str]) -> str:
+    trusted_utf8_candidates = [header_encoding, detect_meta_charset(raw), preferred]
+    trusted_utf8 = any(
+        (enc or "").strip().lower().replace("_", "-") in {"utf-8", "utf8"}
+        for enc in trusted_utf8_candidates
+    )
+    if trusted_utf8:
+        try:
+            return raw.decode("utf-8", errors="replace")
+        except Exception:
+            pass
+
     candidates: List[str] = []
     for enc in [header_encoding, detect_meta_charset(raw), "utf-8", "gb18030", "gbk", preferred]:
         if enc:
@@ -540,6 +551,85 @@ def fetch_html(session: requests.Session, scraper, url: str, timeout: int, encod
             return None
 
 
+def fetch_chinanews_search_html(
+    session: requests.Session,
+    scraper,
+    query: str,
+    timeout: int,
+    page: int,
+) -> Optional[str]:
+    headers = {
+        "User-Agent": random.choice(USER_AGENTS),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Origin": "https://sou.chinanews.com",
+        "Referer": f"https://sou.chinanews.com/search.do?q={quote(query)}",
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Connection": "keep-alive",
+    }
+    if page <= 1:
+        return fetch_html(
+            session=session,
+            scraper=scraper,
+            url=f"https://sou.chinanews.com/search.do?q={quote(query)}",
+            timeout=timeout,
+            encoding="utf-8",
+        )
+
+    data = {
+        "q": query,
+        "searchField": "all",
+        "sortType": "time",
+        "dateType": "all",
+        "startDate": "",
+        "endDate": "",
+        "channel": "all",
+        "editor": "",
+        "shouQiFlag": "show",
+        "pageNum": str(page),
+    }
+
+    try:
+        resp = session.post(
+            "https://sou.chinanews.com/search/news",
+            data=data,
+            headers=headers,
+            timeout=timeout,
+            allow_redirects=True,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        return decode_html(resp.content, preferred="utf-8", header_encoding=resp.encoding)
+    except SSLError:
+        try:
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+            resp = session.post(
+                "https://sou.chinanews.com/search/news",
+                data=data,
+                headers=headers,
+                timeout=timeout,
+                allow_redirects=True,
+                verify=False,
+            )
+            if resp.status_code >= 400:
+                return None
+            return decode_html(resp.content, preferred="utf-8", header_encoding=resp.encoding)
+        except Exception:
+            pass
+    except Exception:
+        if scraper is None:
+            return None
+        try:
+            resp = scraper.post("https://sou.chinanews.com/search/news", data=data, headers=headers, timeout=timeout)
+            if resp.status_code >= 400:
+                return None
+            header_enc = resp.encoding if hasattr(resp, "encoding") else None
+            return decode_html(resp.content, preferred="utf-8", header_encoding=header_enc)
+        except Exception:
+            return None
+    return None
+
+
 def extract_people_article_urls(raw_html: str, search_url: str, per_site_limit: int) -> List[str]:
     candidates: List[str] = []
     seen: Set[str] = set()
@@ -592,6 +682,43 @@ def extract_people_search_total_pages(raw_html: str) -> int:
                 continue
             if page_no > 0:
                 candidates.add(page_no)
+    return max(candidates) if candidates else 0
+
+
+def extract_generic_search_total_pages(search_url: str, raw_html: str) -> int:
+    text = html.unescape(raw_html or "")
+    candidates: Set[int] = set()
+    for pattern in [
+        r"[?&]page=(\d+)",
+        r"[?&]curPage=(\d+)",
+        r"[?&]pageNum=(\d+)",
+        r"共\s*(\d+)\s*页",
+        r"第\s*\d+\s*/\s*(\d+)\s*页",
+    ]:
+        for match in re.findall(pattern, text, flags=re.IGNORECASE):
+            try:
+                page_no = int(match)
+            except Exception:
+                continue
+            if page_no > 0:
+                candidates.add(page_no)
+
+    soup = BeautifulSoup(text, "html.parser")
+    current_path = urlparse(search_url).path
+    for a in soup.find_all("a"):
+        href = clean_text(a.get("href") or "")
+        if not href:
+            continue
+        full_href = urljoin(search_url, href)
+        parsed = urlparse(full_href)
+        if current_path and parsed.path and parsed.path != current_path:
+            continue
+        qs = parse_qs(parsed.query)
+        for key in ("page", "curPage", "pageNum"):
+            for value in qs.get(key, []):
+                if str(value).isdigit():
+                    candidates.add(int(value))
+
     return max(candidates) if candidates else 0
 
 
@@ -767,7 +894,7 @@ def discover_urls_for_site(
     per_site_limit: int,
     timeout: int,
     page: int = 1,
-) -> List[str]:
+) -> Tuple[List[str], int]:
     people_paper_dates = getattr(scraper, "_people_paper_dates", None) or getattr(session, "_people_paper_dates", None)
     if domain == "paper.people.com.cn" and people_paper_dates:
         start_raw, end_raw = people_paper_dates
@@ -782,7 +909,7 @@ def discover_urls_for_site(
             page=page,
         )
         if people_urls:
-            return people_urls
+            return people_urls, 0
 
     if domain == "people.com.cn":
         people_urls, _ = discover_people_search_urls(
@@ -792,19 +919,30 @@ def discover_urls_for_site(
             timeout=timeout,
             page=page,
         )
-        return people_urls[:per_site_limit]
+        return people_urls[:per_site_limit], 0
 
     tpl = SITE_SEARCH.get(domain)
     if not tpl:
-        return []
+        return [], 0
 
     search_url = tpl.format(query=quote(query))
-    if page > 1:
-        sep = "&" if "?" in search_url else "?"
-        search_url = f"{search_url}{sep}page={page}"
-    html = fetch_html(session, scraper, search_url, timeout, "utf-8")
+    if domain == "chinanews.com.cn":
+        html = fetch_chinanews_search_html(
+            session=session,
+            scraper=scraper,
+            query=query,
+            timeout=timeout,
+            page=page,
+        )
+    else:
+        if page > 1:
+            sep = "&" if "?" in search_url else "?"
+            search_url = f"{search_url}{sep}page={page}"
+        html = fetch_html(session, scraper, search_url, timeout, "utf-8")
     if not html:
-        return []
+        return [], 0
+
+    detected_total_pages = extract_generic_search_total_pages(search_url, html)
 
     soup = BeautifulSoup(html, "html.parser")
     found: List[str] = []
@@ -839,7 +977,39 @@ def discover_urls_for_site(
             seen.add(target)
             found.append(target)
             if len(found) >= per_site_limit:
-                return found
+                return found, detected_total_pages
+
+    if domain == "chinanews.com.cn":
+        match = re.search(r"var\s+docArr\s*=\s*(\[[\s\S]*?\]);", html)
+        if match:
+            try:
+                items = json.loads(match.group(1))
+            except Exception:
+                items = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                href = clean_text(str(item.get("url") or ""))
+                if not href:
+                    continue
+                if href.startswith("//"):
+                    href = "https:" + href
+                elif href.startswith("/"):
+                    href = urljoin(search_url, href)
+                if not href.startswith("http"):
+                    continue
+                if not is_same_domain(href, domain):
+                    continue
+                if looks_like_search_page(href):
+                    continue
+                if is_video_or_live_url(href):
+                    continue
+                if href in seen:
+                    continue
+                seen.add(href)
+                found.append(href)
+                if len(found) >= per_site_limit:
+                    return found, detected_total_pages
 
     for a in soup.find_all("a"):
         href = (a.get("href") or "").strip()
@@ -872,7 +1042,7 @@ def discover_urls_for_site(
             found.append(href)
             if len(found) >= per_site_limit:
                 break
-    return found
+    return found, detected_total_pages
 
 
 def save_output(
@@ -918,6 +1088,12 @@ def save_output(
             }
         )
     json_path.write_text(json.dumps(json_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    summary_path = write_source_summary(
+        topic,
+        output_root=output_root,
+        output_subdir=output_subdir,
+        article_count=len(json_payload),
+    )
 
     title_dirs: Dict[str, str] = {}
     for a in articles:
@@ -983,6 +1159,7 @@ def save_output(
         "urls": str(urls_path),
         "json": str(json_path),
         "titles": json.dumps(title_dirs, ensure_ascii=False),
+        "summary": str(summary_path),
     }
 
 def read_urls_file(urls_file: str) -> List[str]:
@@ -1065,8 +1242,7 @@ def run(args) -> int:
     existing_count = len(existing_records)
     target_count = max(1, args.limit)
     discovered_urls: List[str] = list(existing_overview_urls)
-    seen_urls: Set[str] = load_seen_urls(args.seen_urls_file) | set(overview_seen_urls)
-    seen_urls_changed = False
+    seen_urls: Set[str] = set(overview_seen_urls)
     source_discovered_urls: Dict[str, Set[str]] = {}
     source_crawled_urls: Dict[str, Set[str]] = {}
     articles: List[Article] = []
@@ -1076,7 +1252,7 @@ def run(args) -> int:
         print(f"检测到本地已有文章: {existing_count}，将按总览增量模式继续抓取。")
 
     def try_crawl_url(url: str, domain_hint: str = "") -> bool:
-        nonlocal articles, crawl_attempt, seen_urls_changed, overview_seen_titles
+        nonlocal articles, crawl_attempt, overview_seen_titles
         host = (urlparse(url).hostname or "").lower()
         source = domain_hint or host
         source_crawled_urls.setdefault(source, set())
@@ -1129,7 +1305,6 @@ def run(args) -> int:
             overview_seen_titles.add(title_key)
         if url not in seen_urls:
             seen_urls.add(url)
-            seen_urls_changed = True
         print(f"  成功: {art.title[:50]} ({len(art.full_text)}字)")
         time.sleep(args.delay_ms / 1000)
         return True
@@ -1151,7 +1326,7 @@ def run(args) -> int:
             try_crawl_url(u, domain_hint=host)
     else:
         for site in sites:
-            if len(articles) >= target_count:
+            if existing_count + len(articles) >= target_count:
                 break
             source_discovered_urls.setdefault(site, set())
 
@@ -1164,7 +1339,7 @@ def run(args) -> int:
                 else:
                     page_limit = max(1, math.ceil(target_count / per_page))
 
-                while len(articles) < target_count and page <= page_limit:
+                while existing_count + len(articles) < target_count and page <= page_limit:
                     urls, detected_total_pages = discover_people_search_urls(
                         session=session,
                         scraper=scraper,
@@ -1203,15 +1378,16 @@ def run(args) -> int:
                 continue
 
             page = 1
-            stagnant_rounds = 0
-            while existing_count + len(articles) < target_count and page <= args.max_fetch_rounds:
+            page_limit = max(1, args.max_fetch_rounds)
+            traversed_without_new = True
+            while existing_count + len(articles) < target_count and page <= page_limit:
                 remaining = target_count - existing_count - len(articles)
                 # web_fetch 单次有限制：超过上限时自动分轮补抓直到达到目标或无新结果。
                 batch_fetch_limit = min(
                     args.web_fetch_limit,
                     max(args.per_site_limit, remaining * args.candidate_multiplier),
                 )
-                urls = discover_urls_for_site(
+                urls, detected_total_pages = discover_urls_for_site(
                     session=session,
                     scraper=scraper,
                     query=args.query,
@@ -1229,15 +1405,18 @@ def run(args) -> int:
                     source_discovered_urls[site].add(u)
                     new_urls.append(u)
 
-                print(f"[discover] {site} round={page}: new={len(new_urls)}")
+                if detected_total_pages > 0:
+                    page_limit = max(page_limit, detected_total_pages)
+
+                limit_label = "ALL" if detected_total_pages <= 0 else int(page_limit)
+                print(f"[discover] {site} page={page}/{limit_label}: new={len(new_urls)}")
                 if not new_urls:
-                    stagnant_rounds += 1
-                    if stagnant_rounds >= args.max_stagnant_rounds:
-                        print(f"[discover] {site}: 连续无新URL，停止该来源")
+                    if page >= page_limit:
+                        print(f"[discover] {site}: 已遍历完搜索页且无新增URL，停止该来源")
                         break
                     page += 1
                     continue
-                stagnant_rounds = 0
+                traversed_without_new = False
 
                 for u in new_urls:
                     if existing_count + len(articles) >= target_count:
@@ -1248,11 +1427,15 @@ def run(args) -> int:
                 page += 1
                 time.sleep(0.4)
 
-    print(f"候选URL(同来源去重后): {len(discovered_urls)}")
-    print(f"图文抓取成功: {existing_count + len(articles)}/{target_count}")
+            if traversed_without_new and existing_count + len(articles) < target_count:
+                print(f"[discover] {site}: 已遍历完搜索页但没有发现可新增URL")
 
-    if seen_urls_changed:
-        save_seen_urls(args.seen_urls_file, seen_urls)
+    print(f"候选URL(同来源去重后): {len(discovered_urls)}")
+    print(f"本地已有文章: {existing_count}")
+    print(f"本轮新增文章: {len(articles)}")
+    print(f"当前累计文章: {existing_count + len(articles)}/{target_count}")
+
+    save_seen_urls(args.seen_urls_file, seen_urls)
 
     if not articles and existing_count == 0:
         print("没有抓到有效文章。")

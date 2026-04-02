@@ -7,6 +7,7 @@ import json
 import re
 from pathlib import Path
 from typing import Dict, List, Set, Tuple
+from datetime import datetime
 
 
 def sanitize_path_part(name: str) -> str:
@@ -94,3 +95,44 @@ def load_existing_overview(
             seen_titles.add(normalize_title_text(title))
 
     return records, urls, seen_urls, seen_titles, used_folder_names
+
+
+def build_source_summary(
+    topic: str,
+    output_root: str = "",
+    output_subdir: str = "",
+    article_count: int | None = None,
+) -> Dict[str, object]:
+    root_dir = resolve_output_dir(topic, output_root=output_root, output_subdir=output_subdir)
+    if article_count is None:
+        records, _, _, _, _ = load_existing_overview(
+            topic,
+            output_root=output_root,
+            output_subdir=output_subdir,
+        )
+        article_count = len(records)
+    return {
+        "topic": topic,
+        "sourcePath": str(root_dir),
+        "articleCount": max(0, int(article_count)),
+        "updatedAt": datetime.now().isoformat(timespec="seconds"),
+    }
+
+
+def write_source_summary(
+    topic: str,
+    output_root: str = "",
+    output_subdir: str = "",
+    article_count: int | None = None,
+) -> Path:
+    root_dir = resolve_output_dir(topic, output_root=output_root, output_subdir=output_subdir)
+    root_dir.mkdir(parents=True, exist_ok=True)
+    summary_path = root_dir / "summary.json"
+    summary = build_source_summary(
+        topic,
+        output_root=output_root,
+        output_subdir=output_subdir,
+        article_count=article_count,
+    )
+    summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    return summary_path

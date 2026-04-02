@@ -136,6 +136,70 @@ output/
       zhihu.com/
 ```
 
+更完整的输出结构如下：
+
+```text
+output/
+  <topic>/
+    people/
+      people.com.cn/
+        summary.json                              # 该来源的统计摘要，目前只统计 articleCount
+        2026-04-01-<topic>-site-search-urls.txt   # 该来源的总览 URL 清单
+        2026-04-01-<topic>.json                   # 该来源的总览 JSON
+        <article_dir_1>/
+          article.json                            # 单篇结构化结果
+          article.md                              # 单篇 Markdown
+          images.txt                              # 单篇图片链接
+        <article_dir_2>/
+          article.json
+          article.md
+          images.txt
+    paper_people/
+      paper.people.com.cn/
+        summary.json
+        2026-04-01-<topic>-site-search-urls.txt
+        2026-04-01-<topic>.json
+        <article_dir>/...
+    public_sites/
+      cctv.com/
+        summary.json
+        2026-04-01-<topic>-site-search-urls.txt
+        2026-04-01-<topic>.json
+        <article_dir>/...
+      chinanews.com.cn/
+        ...
+    self_media/
+      weibo.com/
+        summary.json
+        2026-04-01-<topic>-site-search-urls.txt
+        2026-04-01-<topic>.json
+        <article_dir>/...
+    _state/
+      public_sites/
+        cctv.com/
+          ALL_TIME-seen-urls.txt                  # L1 增量状态文件
+      people/
+        people.com.cn/
+          ALL_TIME-seen-urls.txt
+```
+
+可以把它理解成三层：
+
+- `output/<topic>/<category>/<source>/`
+  - 某个主题下某一类来源中的某个具体来源目录
+- `summary.json`、`*-site-search-urls.txt` 和 `*.json`
+  - 该来源目录下的“总览文件”
+  - `summary.json` 目前记录该主题下该来源的文章总数 `articleCount`
+  - 后续增量抓取会先读取 `*-site-search-urls.txt` 和 `*.json` 做去重和追加
+- `<article_dir>/article.json|article.md|images.txt`
+  - 单篇文章落盘结果
+
+说明：
+
+- `category` 这一层由 `source-config.json` 中的 `category` 或默认路由规则决定。
+- `source` 这一层就是具体来源标识，例如 `people.com.cn`、`cctv.com`、`weibo.com`。
+- 各来源在增量模式下，不是只看单篇目录，而是会优先读取来源目录下已有的总览文件再继续补抓。
+
 当前默认分类规则：
 
 - `people`
@@ -146,6 +210,54 @@ output/
   - 默认所有使用原 L1 脚本抓取的公开资讯站
 - `self_media`
   - 默认所有使用原 L2 脚本抓取的平台型来源
+
+## `public_sites`、`self_media`、单独入口的策略区别
+
+可以先按下面这个思路理解：
+
+- `public_sites`
+  - 面向公开资讯网站、传统新闻站、政务/媒体站点
+  - 核心策略是“站内搜索页发现链接 -> 进入正文页抽取正文和图片”
+  - 主要依赖通用 L1 脚本 [site_search_crawler.py](/c:/Users/diit/.openclaw/workspace/skills/all-media-crawler/reference/workflow-simple/scripts/site_search_crawler.py)
+  - 适合搜索结果页和正文页相对稳定、可以通过 HTML 或页面内嵌数据提取文章链接的来源
+  - 去重主要基于来源目录下已有总览文件、`seen-urls` 状态文件、标题去重
+  - 一般不依赖登录态，或者只需要较轻量的页面兼容
+
+- `self_media`
+  - 面向微博、小红书、抖音、知乎、贴吧、B 站这类平台型来源
+  - 核心策略不是“通用网页搜索”，而是调用平台适配抓取逻辑
+  - 主要依赖原 L2 工作流 [MediaCrawler/main.py](/c:/Users/diit/.openclaw/workspace/skills/all-media-crawler/reference/workflow-complex/scripts/MediaCrawler/main.py)
+  - 更强调平台登录态、cookie、平台搜索接口和平台内容结构适配
+  - 默认会优先读取 `config/cookies/<source>.txt` 这类 cookie 配置
+  - 适合平台页面强依赖登录、内容卡片结构复杂、普通站内搜索方式不稳定的来源
+
+- 单独入口
+  - 面向“通用 L1/L2 都不够稳”的特殊来源
+  - 这类来源通常有专门搜索入口、专门分页规则、专门正文结构，或者需要按日期/版面遍历
+  - 当前已经拆出来的单独入口包括：
+  - `people.com.cn`
+    - 固定走 `search.people.cn`
+    - 有独立分页逻辑和人民网正文提取规则
+  - `paper.people.com.cn`
+    - 不走关键词搜索页，而是按日期遍历版面 -> 文章
+  - `news.cn`
+    - 使用独立的 `news_cn_crawler.py`
+    - 搜索页不是普通 HTML 结果列表，而是走 `so.news.cn/getNews`
+    - 需要专门的请求头、cookie 和正文页提取规则
+  - 单独入口的判断标准通常是：
+    - 原 L1 探测抓不到
+    - 搜索页结构明显特殊
+    - 需要 cookie / 反爬策略 / 日期版面逻辑
+    - 正文页提取规则与通用站点差异很大
+
+一个简化判断方式：
+
+- 公开资讯站，站内搜索页能稳定拿到文章链接
+  - 优先归 `public_sites`
+- 平台型内容源，需要登录态、cookie、平台适配
+  - 归 `self_media`
+- 通用 L1 不稳定，或者来源本身有专门抓取路径
+  - 拆成单独入口
 
 后续新增来源时，建议按下面顺序处理：
 
@@ -171,7 +283,7 @@ output/
 |---|---|---|---|---|
 | 公开资讯网站 | 人民网 | `people.com.cn` | `people` | 独立专用脚本，固定走 `search.people.cn` 搜索页分页抓取 |
 | 公开资讯网站 | 人民日报版面 | `paper.people.com.cn` | `paper_people` | 独立专用脚本，按日期抓 `paper.people.com.cn` 版面 |
-| 公开资讯网站 | 新华网 | `news.cn` | `public_sites` | 通过 `so.news.cn` 搜索页抓取 |
+| 公开资讯网站 | 新华网 | `news.cn` | `news_cn` | 独立专用脚本，走 `so.news.cn/getNews` 搜索接口并按新华网页面规则抓取 |
 | 公开资讯网站 | 央视网 | `cctv.com` | `public_sites` | 通过 `search.cctv.com` 搜索页抓取 |
 | 公开资讯网站 | 中国新闻网 | `chinanews.com.cn` | `public_sites` | 通过 `sou.chinanews.com` 搜索页抓取 |
 | 自媒体内容源 | 搜狐网 | `sohu.com` | `public_sites` | 通过 `search.sohu.com` 搜索页抓取 |
@@ -260,19 +372,21 @@ output/
 
 默认路由：
 
-- L1
+- `news_cn`
 
 抓取方式：
 
-- 访问 `so.news.cn`
-- 从搜索结果页提取同域文章链接
-- 抓取正文页
+- 使用独立的新华网脚本 `scripts/news_cn_crawler.py`
+- 先访问 `so.news.cn` 相关搜索入口并请求 `getNews`
+- 不是按普通 HTML 搜索结果页提取，而是按新华网搜索返回结构取文章 URL
+- 支持请求头对齐、cookie 文件和会话预热
+- 再抓取新华网正文页
 
 正文抽取方式：
 
-- 通用正文选择器
-- 段落拼接
-- 图片链接提取
+- 优先按新华网页面结构提取正文
+- 兼容 `div#detail` 等正文区域
+- 提取发布时间、正文段落和图片链接
 
 ### `cctv.com`
 

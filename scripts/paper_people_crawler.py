@@ -22,7 +22,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.append(str(ROOT_DIR))
 
-from scripts.output_overview import load_existing_overview, resolve_output_dir
+from scripts.output_overview import load_existing_overview, resolve_output_dir, write_source_summary
 
 
 HEADERS = {
@@ -229,6 +229,12 @@ def save_output(
             }
         )
     json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    summary_path = write_source_summary(
+        topic,
+        output_root=output_root,
+        output_subdir=output_subdir,
+        article_count=len(payload),
+    )
 
     title_dirs: Dict[str, str] = {}
     for article in articles:
@@ -295,6 +301,7 @@ def save_output(
         "urls": str(urls_path),
         "json": str(json_path),
         "titles": json.dumps(title_dirs, ensure_ascii=False),
+        "summary": str(summary_path),
     }
 
 

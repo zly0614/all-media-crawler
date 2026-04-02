@@ -29,7 +29,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.append(str(ROOT_DIR))
 
-from scripts.output_overview import load_existing_overview, resolve_output_dir
+from scripts.output_overview import load_existing_overview, resolve_output_dir, write_source_summary
 
 
 TIME_PATTERN = "%Y-%m-%d %H:%M:%S"
@@ -524,7 +524,19 @@ def save_output(
         (article_dir / "images.txt").write_text("\n".join(article.images), encoding="utf-8")
 
     json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"root": str(root_dir), "urls": str(urls_path), "json": str(json_path), "titles": json.dumps(title_dirs, ensure_ascii=False)}
+    summary_path = write_source_summary(
+        topic,
+        output_root=output_root,
+        output_subdir=output_subdir,
+        article_count=len(payload),
+    )
+    return {
+        "root": str(root_dir),
+        "urls": str(urls_path),
+        "json": str(json_path),
+        "titles": json.dumps(title_dirs, ensure_ascii=False),
+        "summary": str(summary_path),
+    }
 
 
 def run(args: argparse.Namespace) -> int:
@@ -598,7 +610,14 @@ def run(args: argparse.Namespace) -> int:
         else:
             print(f"[discover] news.cn page={page_no}/{limit_label}: new={len(new_items)}")
         if not new_items:
-            break
+            if not args.crawl_all_pages:
+                break
+            if page_no >= page_limit:
+                print("[discover] news.cn: ???????????????????")
+                break
+            page_no += 1
+            time.sleep(0.2)
+            continue
 
         for item in new_items:
             if existing_count + len(articles) >= target_count:

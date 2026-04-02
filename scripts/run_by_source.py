@@ -30,6 +30,12 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.append(str(ROOT_DIR))
+
+from scripts.output_overview import load_existing_overview, write_source_summary
+
 
 L2_SOURCE_PLATFORM_MAP = {
     "xhs": "xhs",
@@ -946,13 +952,47 @@ def main() -> int:
 
                     code, combined_output = run_and_echo(run_cmd, cwd=cwd)
                     if code == 0:
+                        source_output_root = str((out_root / sanitize_path_part(args.topic)).resolve())
+                        source_output_subdir = str(Path(category) / sanitize_path_part(source))
                         achieved = 0
                         if route == "l2":
                             achieved = dedup_l2_content_only(l2_save_path)
                         else:
-                            achieved = count_l1_dedup_content_records(source_output_dir)
+                            overview_records, _, _, _, _ = load_existing_overview(
+                                args.topic,
+                                output_root=source_output_root,
+                                output_subdir=source_output_subdir,
+                            )
+                            achieved = len(overview_records)
+                            if achieved == 0:
+                                achieved = count_l1_dedup_content_records(source_output_dir)
                             if achieved == 0:
                                 achieved = parse_l1_success_count(combined_output)
+                        summary_path = write_source_summary(
+                            args.topic,
+                            output_root=source_output_root,
+                            output_subdir=source_output_subdir,
+                            article_count=achieved,
+                        )
+                        print(f"[{idx}/{total}] summary updated: {summary_path}")
+
+                        if achieved >= required:
+                            source_done = True
+                            print(
+                                f"[{idx}/{total}] stop window={window_label}: "
+                                f"reached limit, achieved={achieved}, required={required}"
+                            )
+                            continue
+
+                        # Page-scanning special routes determine exhaustion inside their own crawler.
+                        if route in {"people", "news_cn", "paper_people"}:
+                            source_done = True
+                            print(
+                                f"[{idx}/{total}] stop window={window_label}: "
+                                f"exhausted available pages/content before reaching limit, "
+                                f"achieved={achieved}, required={required}"
+                            )
+                            continue
 
                         if continuous_mode:
                             growth = achieved if last_achieved < 0 else max(0, achieved - last_achieved)
@@ -978,9 +1018,15 @@ def main() -> int:
                         else:
                             if achieved >= required:
                                 source_done = True
-                                print(f"[{idx}/{total}] source done: {source} achieved={achieved}, required={required}")
+                                print(
+                                    f"[{idx}/{total}] stop window={window_label}: "
+                                    f"reached limit, achieved={achieved}, required={required}"
+                                )
                                 continue
-                            print(f"[{idx}/{total}] source not ready: {source} achieved={achieved}, required={required}")
+                            print(
+                                f"[{idx}/{total}] continue window={window_label}: "
+                                f"not yet at limit, achieved={achieved}, required={required}"
+                            )
                     else:
                         print(f"[{idx}/{total}] run failed: source={source}, exit={code}")
 

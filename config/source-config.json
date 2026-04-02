@@ -1,55 +1,143 @@
 {
-  "weibo.com": {
-    "route": "l2",
-    "platform": "wb",
-    "l2_lt": "cookie"
-  },
-  "douyin.com": {
-    "route": "l2",
-    "platform": "dy",
-    "l2_lt": "cookie"
-  },
-  "xiaohongshu.com": {
-    "route": "l2",
-    "platform": "xhs",
-    "l2_lt": "cookie"
-  },
-  "zhihu.com": {
-    "route": "l2",
-    "platform": "zhihu",
-    "l2_lt": "cookie"
-  },
-  "kuaishou": {
-    "route": "l2",
-    "platform": "ks",
-    "l2_lt": "cookie"
-  },
-  "bilibili.com": {
-    "route": "l2",
-    "platform": "bili",
-    "l2_lt": "cookie"
-  },
-  "tieba": {
-    "route": "l2",
-    "platform": "tieba",
-    "l2_lt": "cookie"
-  },
   "people.com.cn": {
     "route": "people",
     "category": "people",
     "timeout": 45,
     "delay_ms": 1200,
-    "limit": 100
+    "limit": 200
   },
   "paper.people.com.cn": {
     "route": "paper_people",
-    "category": "paper_people"
+    "category": "paper_people",
+    "timeout": 30,
+    "delay_ms": 900,
+    "limit": 200
   },
   "news.cn": {
     "route": "news_cn",
     "category": "news_cn",
     "timeout": 45,
     "delay_ms": 1200,
-    "limit": 100
+    "limit": 200
+  },
+  "cctv.com": {
+    "route": "l1",
+    "category": "public_sites",
+    "limit": 200,
+    "per_site_limit": 10,
+    "timeout": 30,
+    "delay_ms": 900,
+    "web_fetch_limit": 20,
+    "max_fetch_rounds": 300,
+    "max_stagnant_rounds": 2,
+    "candidate_multiplier": 2
+  },
+  "chinanews.com.cn": {
+    "route": "l1",
+    "category": "public_sites",
+    "limit": 200,
+    "per_site_limit": 10,
+    "timeout": 30,
+    "delay_ms": 900,
+    "web_fetch_limit": 20,
+    "max_fetch_rounds": 300,
+    "max_stagnant_rounds": 2,
+    "candidate_multiplier": 2
+  },
+  "sohu.com": {
+    "route": "l1",
+    "category": "public_sites",
+    "limit": 200,
+    "per_site_limit": 10,
+    "timeout": 30,
+    "delay_ms": 900,
+    "web_fetch_limit": 20,
+    "max_fetch_rounds": 300,
+    "max_stagnant_rounds": 2,
+    "candidate_multiplier": 2
+  },
+  "weibo.com": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "wb",
+    "l2_lt": "cookie",
+    "limit": 200
+  },
+  "douyin.com": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "dy",
+    "l2_lt": "cookie",
+    "limit": 200
+  },
+  "douyin": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "dy",
+    "l2_lt": "cookie",
+    "limit": 200
+  },
+  "xiaohongshu.com": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "xhs",
+    "l2_lt": "cookie",
+    "limit": 200
+  },
+  "xiaohongshu": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "xhs",
+    "l2_lt": "cookie",
+    "limit": 200
+  },
+  "zhihu.com": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "zhihu",
+    "l2_lt": "cookie",
+    "limit": 200
+  },
+  "zhihu": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "zhihu",
+    "l2_lt": "cookie",
+    "limit": 200
+  },
+  "kuaishou.com": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "ks",
+    "l2_lt": "cookie",
+    "limit": 200
+  },
+  "kuaishou": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "ks",
+    "l2_lt": "cookie",
+    "limit": 200
+  },
+  "bilibili.com": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "bili",
+    "l2_lt": "cookie",
+    "limit": 200
+  },
+  "bilibili": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "bili",
+    "l2_lt": "cookie",
+    "limit": 200
+  },
+  "tieba": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "tieba",
+    "l2_lt": "cookie",
+    "limit": 200
   }
 }

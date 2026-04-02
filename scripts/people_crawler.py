@@ -26,7 +26,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.append(str(ROOT_DIR))
 
-from scripts.output_overview import load_existing_overview, resolve_output_dir
+from scripts.output_overview import load_existing_overview, resolve_output_dir, write_source_summary
 
 
 USER_AGENTS = [
@@ -316,7 +316,19 @@ def save_output(topic: str, urls: List[str], articles: List[Article], output_roo
         (article_dir / "images.txt").write_text("\n".join(article.images), encoding="utf-8")
 
     json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"root": str(topic_dir), "urls": str(urls_path), "json": str(json_path), "titles": json.dumps(title_dirs, ensure_ascii=False)}
+    summary_path = write_source_summary(
+        topic,
+        output_root=output_root,
+        output_subdir=output_subdir,
+        article_count=len(payload),
+    )
+    return {
+        "root": str(topic_dir),
+        "urls": str(urls_path),
+        "json": str(json_path),
+        "titles": json.dumps(title_dirs, ensure_ascii=False),
+        "summary": str(summary_path),
+    }
 
 
 def run(args: argparse.Namespace) -> int:
@@ -352,6 +364,8 @@ def run(args: argparse.Namespace) -> int:
             actual_page_size = max(1, len(search_items))
             if not args.crawl_all_pages:
                 page_limit = max(1, math.ceil(target_count / actual_page_size))
+            elif total_results > 0:
+                page_limit = max(1, math.ceil(total_results / actual_page_size))
 
         if detected_total_pages > 0:
             total_pages = detected_total_pages
@@ -376,7 +390,15 @@ def run(args: argparse.Namespace) -> int:
         else:
             print(f"[discover] people.com.cn page={page}/{limit_label}: new={len(new_items)}")
         if not new_items:
-            break
+            if not args.crawl_all_pages:
+                break
+                print(f"[discover] people.com.cn: 连续{stagnant_pages}页无新结果，停止该来源")
+                break
+            if total_pages > 0 and page >= total_pages:
+                break
+            page += 1
+            time.sleep(0.2)
+            continue
 
         for item in new_items:
             if existing_count + len(articles) >= target_count:
