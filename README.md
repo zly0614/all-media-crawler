@@ -1,5 +1,90 @@
 # All Media Crawler
 
+## 抓取策略选择
+
+当前工程里的来源，优先按下面这条原则处理：
+
+- 如果通用脚本能稳定覆盖，就优先使用通用脚本
+- 只有当通用脚本明显不稳定、拿不到正文链接、或站点本身有专用搜索接口时，才拆成单独脚本
+
+可以把它理解成两类：
+
+- 通用脚本
+  - 文件：[`reference/workflow-simple/scripts/site_search_crawler.py`](/c:/Users/diit/.openclaw/workspace/skills/all-media-crawler/reference/workflow-simple/scripts/site_search_crawler.py)
+  - 对应分类：通常是 `public_sites`
+  - 核心思路：先打开站内搜索页，再从搜索页里提取文章链接，再抓正文
+  - 适合：搜索结果页能直接暴露文章链接，或者只需要很轻量的站点特例就能兼容的来源
+  - 优点：统一、便宜、接入快、维护成本低
+  - 缺点：依赖搜索页结构；如果搜索结果靠前端异步接口或专有分页规则，通用脚本很容易失效
+
+- 单独脚本
+  - 文件示例：
+    - [`scripts/people_crawler.py`](/c:/Users/diit/.openclaw/workspace/skills/all-media-crawler/scripts/people_crawler.py)
+    - [`scripts/news_cn_crawler.py`](/c:/Users/diit/.openclaw/workspace/skills/all-media-crawler/scripts/news_cn_crawler.py)
+    - [`scripts/paper_people_crawler.py`](/c:/Users/diit/.openclaw/workspace/skills/all-media-crawler/scripts/paper_people_crawler.py)
+    - [`scripts/farmer_crawler.py`](/c:/Users/diit/.openclaw/workspace/skills/all-media-crawler/scripts/farmer_crawler.py)
+  - 对应分类：单独分类，如 `people`、`news_cn`、`paper_people`、`farmer`
+  - 核心思路：不依赖通用搜索页 HTML，直接走该站自己的搜索接口、专有分页规则或专门正文结构
+  - 适合：站点有明确专用接口、搜索页只是前端壳页、或正文结构和普通站点差异很大的来源
+  - 优点：更稳、更贴近站点真实结构，分页和字段通常更准确
+  - 缺点：开发成本更高，一个站点往往要维护一份专用逻辑
+
+### 两者的核心区别
+
+- 通用脚本的“发现链接”入口是搜索结果页 HTML
+- 单独脚本的“发现链接”入口通常是站点自己的搜索接口或专用数据结构
+
+- 通用脚本的正文抽取尽量通吃
+- 单独脚本的正文抽取更贴站点本身结构
+
+- 通用脚本更强调复用
+- 单独脚本更强调稳定性
+
+### 什么时候优先留在通用脚本
+
+满足下面条件时，优先继续留在 `public_sites`：
+
+- 搜索页里能直接拿到文章链接
+- 即使有轻微站点差异，也能在通用脚本里用少量站点特例解决
+- 不需要单独登录态、单独 cookie、单独搜索协议
+- 正文页结构和普通资讯站差异不大
+
+当前这类来源包括：
+
+- `cctv.com`
+- `chinanews.com.cn`
+- `sohu.com`
+
+### 什么时候拆成单独脚本
+
+满足下面任一情况时，才建议拆成单独脚本：
+
+- 通用脚本拿不到正文链接
+- 搜索页只是前端壳页，真实结果来自专用接口
+- 分页规则、请求头、cookie 或会话要求明显不同
+- 正文抽取规则和普通资讯站差异很大
+- 用通用脚本硬兼容，会让整体复杂度明显上升
+
+当前已经拆成单独脚本的来源包括：
+
+- `people.com.cn`
+  - 直接走人民网自己的搜索与详情接口
+- `paper.people.com.cn`
+  - 按报纸版面与日期遍历，不适合通用站内搜索
+- `news.cn`
+  - 直接走新华网自己的搜索接口与专用正文规则
+- `farmer.com.cn`
+  - 搜索页可访问，但结果依赖站点自己的搜索接口，最终改为专用脚本
+
+### 推荐判断顺序
+
+新增来源时，建议按这个顺序判断：
+
+1. 先做一次通用 L1 测试
+2. 如果通用脚本能稳定拿到正文链接和正文内容，就继续留在 `public_sites`
+3. 如果通用脚本只能拿到空结果、导航页、壳页，或需要大量站点专属兼容，就拆成单独脚本
+4. 如果来源本身是平台型内容源，再考虑归到 `self_media`
+
 ## 快速开始
 
 最常用的是统一入口：

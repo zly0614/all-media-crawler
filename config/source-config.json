@@ -44,6 +44,18 @@
     "max_stagnant_rounds": 2,
     "candidate_multiplier": 2
   },
+  "farmer.com.cn": {
+    "route": "farmer",
+    "category": "farmer",
+    "limit": 200,
+    "per_site_limit": 10,
+    "timeout": 30,
+    "delay_ms": 900,
+    "web_fetch_limit": 20,
+    "max_fetch_rounds": 300,
+    "max_stagnant_rounds": 2,
+    "candidate_multiplier": 2
+  },
   "sohu.com": {
     "route": "l1",
     "category": "public_sites",

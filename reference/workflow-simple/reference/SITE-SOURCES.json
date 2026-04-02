@@ -20,6 +20,10 @@
       "searchUrl": "https://sou.chinanews.com/search.do?q={query}",
       "encoding": "utf-8"
     },
+    "farmer.com.cn": {
+      "searchUrl": "https://www.farmer.com.cn/farmer/search.shtml?key={query}&id=",
+      "encoding": "utf-8"
+    },
     "sohu.com": {
       "searchUrl": "https://search.sohu.com/?keyword={query}",
       "encoding": "utf-8"

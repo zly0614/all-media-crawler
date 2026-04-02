@@ -1,0 +1,64 @@
+{
+  "source": "farmer.com.cn",
+  "query": "小麦",
+  "topic": "小麦",
+  "testedAt": "2026-04-02T16:16:54",
+  "runner": "reference/workflow-simple/scripts/site_search_crawler.py",
+  "parameters": {
+    "limit": 10,
+    "min_articles": 3,
+    "per_site_limit": 10,
+    "web_fetch_limit": 20,
+    "max_fetch_rounds": 4,
+    "max_stagnant_rounds": 2,
+    "candidate_multiplier": 2,
+    "timeout": 30,
+    "delay_ms": 600,
+    "estimated_pages": 1
+  },
+  "result": {
+    "exit_code": 4,
+    "article_count": 0,
+    "passed": false,
+    "recommendation": "needs_extra_entry",
+    "reason": "L1 probe reached only 0 articles, threshold is 3, or process failed."
+  },
+  "followup": {
+    "if_passed": {
+      "route": "l1",
+      "category": "public_sites"
+    },
+    "if_failed": {
+      "route": "custom_entry_required",
+      "category": "farmer.com.cn"
+    }
+  },
+  "command": [
+    "C:\\Users\\diit\\miniconda3\\envs\\test\\python.exe",
+    "C:\\Users\\diit\\.openclaw\\workspace\\skills\\all-media-crawler\\reference\\workflow-simple\\scripts\\site_search_crawler.py",
+    "--query",
+    "小麦",
+    "--topic",
+    "小麦",
+    "--site",
+    "farmer.com.cn",
+    "--per-site-limit",
+    "10",
+    "--limit",
+    "10",
+    "--web-fetch-limit",
+    "20",
+    "--max-fetch-rounds",
+    "4",
+    "--max-stagnant-rounds",
+    "2",
+    "--candidate-multiplier",
+    "2",
+    "--timeout",
+    "30",
+    "--delay-ms",
+    "600",
+    "--output-root",
+    "C:\\Users\\diit\\.openclaw\\workspace\\skills\\all-media-crawler\\_l1_probe_runs"
+  ]
+}

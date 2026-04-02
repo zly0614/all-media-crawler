@@ -52,6 +52,7 @@ DEFAULT_SITE_SEARCH = {
     "paper.people.com.cn": "http://paper.people.com.cn/",
     "cctv.com": "https://search.cctv.com/search.php?qtext={query}&type=web",
     "chinanews.com.cn": "https://sou.chinanews.com/search.do?q={query}",
+    "farmer.com.cn": "https://www.farmer.com.cn/farmer/search.shtml?key={query}&id=",
     "sohu.com": "https://search.sohu.com/?keyword={query}",
     "weibo.com": "https://s.weibo.com/weibo?q={query}",
 }
@@ -62,6 +63,7 @@ DEFAULT_SITE_ENCODING = {
     "paper.people.com.cn": "utf-8",
     "cctv.com": "gbk",
     "chinanews.com.cn": "utf-8",
+    "farmer.com.cn": "utf-8",
     "sohu.com": "utf-8",
     "weibo.com": "utf-8",
 }
@@ -159,6 +161,21 @@ def is_same_domain(url: str, domain: str) -> bool:
 def looks_like_search_page(url: str) -> bool:
     u = url.lower()
     return any(x in u for x in ["search", "sou", "query", "keyword", "/s?"])
+
+
+def looks_like_listing_page(url: str) -> bool:
+    u = (url or "").lower()
+    parsed = urlparse(u)
+    path = parsed.path or ""
+    return (
+        path in {"", "/"}
+        or path.endswith("/sitemap.shtml")
+        or path.endswith("/index.shtml")
+        or path.endswith("/list.shtml")
+        or "/list/" in path
+        or "/column/" in path
+        or "/channel/" in path
+    )
 
 
 VIDEO_LIVE_URL_TOKENS = [
@@ -654,6 +671,8 @@ def extract_people_article_urls(raw_html: str, search_url: str, per_site_limit: 
                 continue
             if looks_like_search_page(href):
                 continue
+            if looks_like_listing_page(href):
+                continue
             if is_video_or_live_url(href):
                 continue
             if href in seen:
@@ -752,6 +771,8 @@ def discover_people_search_urls(
         if not is_same_domain(href, "people.com.cn"):
             continue
         if looks_like_search_page(href):
+            continue
+        if looks_like_listing_page(href):
             continue
         if is_video_or_live_url(href):
             continue
@@ -970,6 +991,8 @@ def discover_urls_for_site(
                 continue
             if looks_like_search_page(target):
                 continue
+            if looks_like_listing_page(target):
+                continue
             if is_video_or_live_url(target):
                 continue
             if target in seen:
@@ -1002,6 +1025,8 @@ def discover_urls_for_site(
                     continue
                 if looks_like_search_page(href):
                     continue
+                if looks_like_listing_page(href):
+                    continue
                 if is_video_or_live_url(href):
                     continue
                 if href in seen:
@@ -1024,6 +1049,8 @@ def discover_urls_for_site(
         if not is_same_domain(href, domain):
             continue
         if looks_like_search_page(href):
+            continue
+        if looks_like_listing_page(href):
             continue
         if is_video_or_live_url(href):
             continue
@@ -1262,6 +1289,9 @@ def run(args) -> int:
 
         if is_video_or_live_url(url):
             print("  跳过: 视频/直播链接")
+            return False
+        if looks_like_listing_page(url):
+            print("  跳过: 列表/导航页")
             return False
 
         encoding = SITE_ENCODING.get(source, "utf-8")
