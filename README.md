@@ -1,5 +1,12 @@
 # All Media Crawler
 
+## 搜狐入口说明
+
+- `sohu.com` 现在走单独入口 `sohu`
+- 统一入口会调用 [`sohu_crawler.py`](/c:/Users/diit/.openclaw/workspace/skills/all-media-crawler/scripts/sohu_crawler.py)
+- 原因是搜狐搜索结果依赖浏览器态渲染，不再归入通用 `public_sites / L1`
+- 输出目录会落到 `output/<topic>/sohu/sohu.com/`
+
 ## 抓取策略选择
 
 当前工程里的来源，优先按下面这条原则处理：

@@ -10,6 +10,8 @@ Route crawler tasks by source.
   scripts/news_cn_crawler.py
 - farmer route:
   scripts/farmer_crawler.py
+- sohu route:
+  scripts/sohu_crawler.py
 - paper_people route:
   scripts/paper_people_crawler.py
 - public_sites route:
@@ -62,12 +64,14 @@ L2_SOURCE_PLATFORM_MAP = {
 SOURCE_CATEGORY_MAP = {
     "people.com.cn": "people",
     "news.cn": "news_cn",
+    "sohu.com": "sohu",
     "paper.people.com.cn": "paper_people",
 }
 
 SOURCE_CATEGORY_LABELS = {
     "people": "people",
     "news_cn": "news_cn",
+    "sohu": "sohu",
     "paper_people": "paper_people",
     "public_sites": "public_sites",
     "self_media": "self_media",
@@ -165,6 +169,8 @@ def resolve_route(source: str, override: Dict[str, Any]) -> Tuple[str, str]:
         return "news_cn", ""
     if forced == "farmer":
         return "farmer", ""
+    if forced == "sohu":
+        return "sohu", ""
     if forced == "paper_people":
         return "paper_people", ""
     if forced == "l1":
@@ -176,6 +182,8 @@ def resolve_route(source: str, override: Dict[str, Any]) -> Tuple[str, str]:
         return "news_cn", ""
     if source == "farmer.com.cn":
         return "farmer", ""
+    if source == "sohu.com":
+        return "sohu", ""
     if source == "paper.people.com.cn":
         return "paper_people", ""
     platform = L2_SOURCE_PLATFORM_MAP.get(source, "")
@@ -460,6 +468,46 @@ def build_farmer_command(
         sort,
         "--condid",
         condid,
+    ]
+    if output_root:
+        cmd.extend(["--output-root", output_root])
+    if output_subdir:
+        cmd.extend(["--output-subdir", output_subdir])
+    if crawl_all_pages:
+        cmd.append("--crawl-all-pages")
+    return cmd
+
+
+def build_sohu_command(
+    args: argparse.Namespace,
+    override: Dict[str, Any],
+    crawler_path: Path,
+    output_root: str = "",
+    output_subdir: str = "",
+    crawl_all_pages: bool = False,
+) -> List[str]:
+    timeout = str(override.get("timeout", args.timeout))
+    delay_ms = str(override.get("delay_ms", args.delay_ms))
+    limit = str(override.get("limit", args.limit))
+    max_pages = str(override.get("max_fetch_rounds", args.l1_max_fetch_rounds))
+    per_page_limit = str(override.get("per_site_limit", args.per_site_limit))
+    cmd = [
+        sys.executable,
+        str(crawler_path),
+        "--query",
+        args.query,
+        "--topic",
+        args.topic,
+        "--timeout",
+        timeout,
+        "--delay-ms",
+        delay_ms,
+        "--limit",
+        limit,
+        "--max-pages",
+        max_pages,
+        "--per-page-limit",
+        per_page_limit,
     ]
     if output_root:
         cmd.extend(["--output-root", output_root])
@@ -815,6 +863,7 @@ def main() -> int:
     people_crawler = Path(__file__).resolve().parents[1] / "scripts" / "people_crawler.py"
     news_cn_crawler = Path(__file__).resolve().parents[1] / "scripts" / "news_cn_crawler.py"
     farmer_crawler = Path(__file__).resolve().parents[1] / "scripts" / "farmer_crawler.py"
+    sohu_crawler = Path(__file__).resolve().parents[1] / "scripts" / "sohu_crawler.py"
     paper_people_crawler = Path(__file__).resolve().parents[1] / "scripts" / "paper_people_crawler.py"
     default_l2_project = str(
         (Path(__file__).resolve().parents[1] / "reference" / "workflow-complex" / "scripts" / "MediaCrawler").resolve()
@@ -896,6 +945,18 @@ def main() -> int:
                     args,
                     override,
                     farmer_crawler,
+                    output_root=str((out_root / sanitize_path_part(args.topic)).resolve()),
+                    output_subdir=str(Path(category) / sanitize_path_part(source)),
+                    crawl_all_pages=args.continuous,
+                )
+                l2_save_path = ""
+                cwd = None
+            elif route == "sohu":
+                l1_count += 1
+                cmd = build_sohu_command(
+                    args,
+                    override,
+                    sohu_crawler,
                     output_root=str((out_root / sanitize_path_part(args.topic)).resolve()),
                     output_subdir=str(Path(category) / sanitize_path_part(source)),
                     crawl_all_pages=args.continuous,
@@ -986,6 +1047,10 @@ def main() -> int:
                         run_cmd = set_cli_arg(run_cmd, "--query", window_query)
                         run_cmd = set_cli_arg(run_cmd, "--topic", args.topic)
                         run_cmd = set_cli_flag(run_cmd, "--crawl-all-pages", continuous_mode)
+                    elif route == "sohu":
+                        run_cmd = set_cli_arg(run_cmd, "--query", window_query)
+                        run_cmd = set_cli_arg(run_cmd, "--topic", args.topic)
+                        run_cmd = set_cli_flag(run_cmd, "--crawl-all-pages", continuous_mode)
                     elif route == "paper_people":
                         effective_start = window_start.isoformat() if window_start is not None else datetime.now().date().isoformat()
                         effective_end = window_end.isoformat() if window_end is not None else effective_start
@@ -1051,7 +1116,7 @@ def main() -> int:
                             continue
 
                         # Page-scanning special routes determine exhaustion inside their own crawler.
-                        if route in {"people", "news_cn", "farmer", "paper_people"}:
+                        if route in {"people", "news_cn", "farmer", "sohu", "paper_people"}:
                             source_done = True
                             print(
                                 f"[{idx}/{total}] stop window={window_label}: "

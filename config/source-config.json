@@ -57,8 +57,8 @@
     "candidate_multiplier": 2
   },
   "sohu.com": {
-    "route": "l1",
-    "category": "public_sites",
+    "route": "sohu",
+    "category": "sohu",
     "limit": 200,
     "per_site_limit": 10,
     "timeout": 30,
