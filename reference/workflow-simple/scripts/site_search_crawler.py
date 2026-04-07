@@ -647,6 +647,56 @@ def fetch_chinanews_search_html(
     return None
 
 
+def fetch_sohu_search_urls(query: str, per_site_limit: int, page: int) -> Tuple[List[str], int]:
+    if page > 1:
+        return [], 0
+    try:
+        from playwright.sync_api import sync_playwright  # type: ignore
+    except Exception:
+        return [], 0
+
+    search_url = f"https://search.sohu.com/?keyword={quote(query)}"
+    found: List[str] = []
+    seen: Set[str] = set()
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            page_obj = browser.new_page()
+            page_obj.goto(search_url, wait_until="networkidle", timeout=60000)
+            page_obj.wait_for_timeout(2500)
+            links = page_obj.eval_on_selector_all(
+                "#news-list a",
+                """els => els.map(a => ({ href: a.href || '', text: (a.innerText || '').trim() }))""",
+            )
+            browser.close()
+    except Exception:
+        return [], 0
+
+    for item in links:
+        if not isinstance(item, dict):
+            continue
+        href = clean_text(str(item.get("href") or ""))
+        if not href.startswith("http"):
+            continue
+        if not is_same_domain(href, "sohu.com"):
+            continue
+        if "/a/" not in urlparse(href).path:
+            continue
+        if looks_like_search_page(href):
+            continue
+        if looks_like_listing_page(href):
+            continue
+        if is_video_or_live_url(href):
+            continue
+        if href in seen:
+            continue
+        seen.add(href)
+        found.append(href)
+        if len(found) >= per_site_limit:
+            break
+    return found, 0
+
+
 def extract_people_article_urls(raw_html: str, search_url: str, per_site_limit: int) -> List[str]:
     candidates: List[str] = []
     seen: Set[str] = set()
@@ -941,6 +991,8 @@ def discover_urls_for_site(
             page=page,
         )
         return people_urls[:per_site_limit], 0
+    if domain == "sohu.com":
+        return fetch_sohu_search_urls(query=query, per_site_limit=per_site_limit, page=page)
 
     tpl = SITE_SEARCH.get(domain)
     if not tpl:

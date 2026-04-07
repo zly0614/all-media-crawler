@@ -1,7 +1,7 @@
 {
   "query": "小麦",
   "topic": "小麦",
-  "sources": "people.com.cn,farmer.com.cn,chinanews.com.cn,news.cn,cctv.com",
+  "sources": "sohu.com,people.com.cn,farmer.com.cn,chinanews.com.cn,news.cn,cctv.com",
   "output_root": "output",
   "continue_on_error": true,
   "continuous": true,
