@@ -7,6 +7,13 @@
 - 原因是搜狐搜索结果依赖浏览器态渲染，不再归入通用 `public_sites / L1`
 - 输出目录会落到 `output/<topic>/sohu/sohu.com/`
 
+## 多主题批量运行
+
+- 可以使用 [`run_multi_topics.py`](/c:/Users/diit/.openclaw/workspace/skills/all-media-crawler/scripts/run_multi_topics.py) 顺序跑多个主题
+- 示例：
+  - `python scripts/run_multi_topics.py --params-file config/run_by_source.params.json --topics "小麦,玉米,大豆"`
+  - `python scripts/run_multi_topics.py --params-file config/run_by_source.params.json --topics-file config/topics.txt`
+
 ## 抓取策略选择
 
 当前工程里的来源，优先按下面这条原则处理：
