@@ -649,11 +649,12 @@ def fetch_chinanews_search_html(
 
 def fetch_sohu_search_urls(query: str, per_site_limit: int, page: int) -> Tuple[List[str], int]:
     if page > 1:
-        return [], 0
+        return [], 1
     try:
         from playwright.sync_api import sync_playwright  # type: ignore
-    except Exception:
-        return [], 0
+    except Exception as exc:
+        print(f"[discover] sohu.com: playwright unavailable={exc}")
+        return [], 1
 
     search_url = f"https://search.sohu.com/?keyword={quote(query)}"
     found: List[str] = []
@@ -669,8 +670,9 @@ def fetch_sohu_search_urls(query: str, per_site_limit: int, page: int) -> Tuple[
                 """els => els.map(a => ({ href: a.href || '', text: (a.innerText || '').trim() }))""",
             )
             browser.close()
-    except Exception:
-        return [], 0
+    except Exception as exc:
+        print(f"[discover] sohu.com: browser fetch failed={exc}")
+        return [], 1
 
     for item in links:
         if not isinstance(item, dict):
@@ -694,7 +696,7 @@ def fetch_sohu_search_urls(query: str, per_site_limit: int, page: int) -> Tuple[
         found.append(href)
         if len(found) >= per_site_limit:
             break
-    return found, 0
+    return found, 1
 
 
 def extract_people_article_urls(raw_html: str, search_url: str, per_site_limit: int) -> List[str]:
