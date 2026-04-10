@@ -38,6 +38,10 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.append(str(ROOT_DIR))
 
+from scripts.content_tagging import (
+    annotate_and_filter_self_media_tags_in_output_dir,
+    annotate_crop_tags_in_output_dir,
+)
 from scripts.output_overview import load_existing_overview, write_source_summary
 
 
@@ -278,7 +282,10 @@ def build_l2_command(
     search_type = str(override.get("l2_type", "search")).strip() or "search"
     lt = str(override.get("l2_lt", "qrcode")).strip() or "qrcode"
     headless = str(override.get("l2_headless", "false")).strip() or "false"
+    enable_cdp_mode = str(override.get("l2_enable_cdp_mode", "true")).strip() or "true"
     keywords = str(override.get("keywords", args.query)).strip() or args.query
+    max_notes_count = str(override.get("limit", args.limit))
+    max_comments_count_singlenotes = str(override.get("l2_max_comments_count_singlenotes", 20))
 
     cmd = [
         "uv",
@@ -294,6 +301,12 @@ def build_l2_command(
         keywords,
         "--headless",
         headless,
+        "--enable_cdp_mode",
+        enable_cdp_mode,
+        "--max_notes_count",
+        max_notes_count,
+        "--max_comments_count_singlenotes",
+        max_comments_count_singlenotes,
         "--save_data_path",
         str(save_path.resolve()),
     ]
@@ -307,18 +320,18 @@ def build_l2_command(
         if default_cookie_path.exists():
             cookie_file = str(default_cookie_path)
     if cookie:
-        cmd.extend(["--cookie", cookie])
+        cmd.extend(["--cookies", cookie])
     elif cookie_file:
         try:
             cookie_text = Path(cookie_file).read_text(encoding="utf-8").strip()
         except Exception:
             cookie_text = ""
         if cookie_text:
-            cmd.extend(["--cookie", cookie_text])
+            cmd.extend(["--cookies", cookie_text])
     elif cookie_env:
         cookie_text = os.environ.get(cookie_env, "").strip()
         if cookie_text:
-            cmd.extend(["--cookie", cookie_text])
+            cmd.extend(["--cookies", cookie_text])
 
     extra = override.get("l2_extra_args", [])
     if isinstance(extra, list):
@@ -624,7 +637,7 @@ def build_l1_seen_urls_file(out_root: Path, topic: str, category: str, source: s
 
 
 def dedup_key_from_record(rec: Dict[str, Any]) -> str:
-    for k in ("note_id", "aweme_id", "id", "content_id", "post_id"):
+    for k in ("note_id", "aweme_id", "comment_id", "reply_id", "id", "content_id", "post_id"):
         v = rec.get(k)
         if v:
             return f"id:{v}"
@@ -666,11 +679,7 @@ def is_title_near_duplicate(
     return False
 
 
-def dedup_content_file(path: Path) -> Tuple[int, int]:
-    name = path.name.lower()
-    if "content" not in name:
-        return 0, 0
-
+def dedup_json_records_in_file(path: Path, title_threshold: float | None = None) -> Tuple[int, int]:
     if path.suffix.lower() == ".jsonl":
         lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
         out_lines: List[str] = []
@@ -696,10 +705,11 @@ def dedup_content_file(path: Path) -> Tuple[int, int]:
             key = dedup_key_from_record(rec)
             if key in seen:
                 continue
-            if is_title_near_duplicate(rec, title_pool, threshold=0.90):
+            if title_threshold is not None and is_title_near_duplicate(rec, title_pool, threshold=title_threshold):
                 continue
             seen.add(key)
-            title_pool.append(normalize_title_for_dedup(str(rec.get("title", ""))))
+            if title_threshold is not None:
+                title_pool.append(normalize_title_for_dedup(str(rec.get("title", ""))))
             out_lines.append(json.dumps(rec, ensure_ascii=False))
             kept += 1
         path.write_text("\n".join(out_lines) + ("\n" if out_lines else ""), encoding="utf-8")
@@ -722,10 +732,11 @@ def dedup_content_file(path: Path) -> Tuple[int, int]:
             key = dedup_key_from_record(rec)
             if key in seen:
                 continue
-            if is_title_near_duplicate(rec, title_pool, threshold=0.90):
+            if title_threshold is not None and is_title_near_duplicate(rec, title_pool, threshold=title_threshold):
                 continue
             seen.add(key)
-            title_pool.append(normalize_title_for_dedup(str(rec.get("title", ""))))
+            if title_threshold is not None:
+                title_pool.append(normalize_title_for_dedup(str(rec.get("title", ""))))
             out.append(rec)
         path.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
         return total, len(out)
@@ -769,7 +780,15 @@ def dedup_l2_content_only(save_path: str) -> int:
             continue
         if p.suffix.lower() not in (".json", ".jsonl"):
             continue
-        t, k = dedup_content_file(p)
+        name = p.name.lower()
+        title_threshold: float | None = None
+        if "content" in name:
+            title_threshold = 0.90
+        elif "comment" in name:
+            title_threshold = None
+        else:
+            continue
+        t, k = dedup_json_records_in_file(p, title_threshold=title_threshold)
         if t == 0 and k == 0:
             continue
         touched_files += 1
@@ -780,6 +799,35 @@ def dedup_l2_content_only(save_path: str) -> int:
     else:
         print("[L2 dedup] no content files to process")
     return kept_records
+
+
+def apply_crop_tags_to_l2_output(save_path: str, query: str, topic: str) -> None:
+    files, records, tagged = annotate_crop_tags_in_output_dir(save_path, query=query, topic=topic)
+    if files > 0:
+        print(f"[L2 crop tags] files={files}, records={records}, updated={tagged}")
+    else:
+        print("[L2 crop tags] no json/jsonl files to process")
+
+
+def apply_self_media_tag_filter_to_l2_output(
+    save_path: str,
+    tag_keywords: List[str],
+    match_mode: str = "any",
+    keep_unmatched: bool = False,
+) -> None:
+    files, records, tagged, kept = annotate_and_filter_self_media_tags_in_output_dir(
+        save_path,
+        tag_keywords=tag_keywords,
+        match_mode=match_mode,
+        keep_unmatched=keep_unmatched,
+    )
+    if files > 0:
+        print(
+            f"[L2 self-media tags] files={files}, records={records}, "
+            f"tagged={tagged}, kept={kept}, mode={match_mode}, keep_unmatched={keep_unmatched}"
+        )
+    else:
+        print("[L2 self-media tags] no json/jsonl files to process")
 
 
 def run_and_echo(cmd: List[str], cwd: Optional[str]) -> Tuple[int, str]:
@@ -1088,6 +1136,16 @@ def main() -> int:
                         achieved = 0
                         if route == "l2":
                             achieved = dedup_l2_content_only(l2_save_path)
+                            apply_crop_tags_to_l2_output(l2_save_path, query=window_query, topic=args.topic)
+                            raw_self_media_tags = override.get("self_media_tags", [])
+                            self_media_tags = [str(item).strip() for item in raw_self_media_tags if str(item).strip()] if isinstance(raw_self_media_tags, list) else []
+                            if self_media_tags:
+                                apply_self_media_tag_filter_to_l2_output(
+                                    l2_save_path,
+                                    tag_keywords=self_media_tags,
+                                    match_mode=str(override.get("self_media_tag_match_mode", "any")).strip().lower() or "any",
+                                    keep_unmatched=bool(override.get("self_media_keep_unmatched", False)),
+                                )
                         else:
                             overview_records, _, _, _, _ = load_existing_overview(
                                 args.topic,
@@ -1147,6 +1205,14 @@ def main() -> int:
                                 print(f"[{idx}/{total}] stop window={window_label}: no growth for {idle_rounds} rounds")
                                 continue
                         else:
+                            if route == "l2":
+                                source_done = True
+                                print(
+                                    f"[{idx}/{total}] stop window={window_label}: "
+                                    f"L2 single-pass mode finished, achieved={achieved}, required={required}. "
+                                    "Skip rerun to avoid reopening browser and recrawling duplicates"
+                                )
+                                continue
                             if achieved >= required:
                                 source_done = True
                                 print(

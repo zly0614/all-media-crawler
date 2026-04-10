@@ -62,7 +62,7 @@ DEFAULT_SITE_ENCODING = {
     "people.com.cn": "utf-8",
     "paper.people.com.cn": "utf-8",
     "cctv.com": "gbk",
-    "chinanews.com.cn": "utf-8",
+    "chinanews.com.cn": "gb18030",
     "farmer.com.cn": "utf-8",
     "sohu.com": "utf-8",
     "weibo.com": "utf-8",
@@ -317,17 +317,6 @@ def normalize_mojibake_text(text: str) -> str:
 
 
 def decode_html(raw: bytes, preferred: str, header_encoding: Optional[str]) -> str:
-    trusted_utf8_candidates = [header_encoding, detect_meta_charset(raw), preferred]
-    trusted_utf8 = any(
-        (enc or "").strip().lower().replace("_", "-") in {"utf-8", "utf8"}
-        for enc in trusted_utf8_candidates
-    )
-    if trusted_utf8:
-        try:
-            return raw.decode("utf-8", errors="replace")
-        except Exception:
-            pass
-
     candidates: List[str] = []
     for enc in [header_encoding, detect_meta_charset(raw), "utf-8", "gb18030", "gbk", preferred]:
         if enc:

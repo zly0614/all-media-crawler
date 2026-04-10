@@ -73,7 +73,13 @@
     "category": "self_media",
     "platform": "wb",
     "l2_lt": "cookie",
-    "limit": 200
+    "l2_headless": "true",
+    "l2_enable_cdp_mode": "false",
+    "limit": 100,
+    "l2_max_comments_count_singlenotes": 20,
+    "self_media_tags": [],
+    "self_media_tag_match_mode": "any",
+    "self_media_keep_unmatched": false
   },
   "douyin.com": {
     "route": "l2",
