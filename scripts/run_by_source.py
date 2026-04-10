@@ -39,6 +39,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.append(str(ROOT_DIR))
 
 from scripts.content_tagging import (
+    annotate_and_filter_exclude_keywords_in_output_dir,
     annotate_and_filter_self_media_tags_in_output_dir,
     annotate_crop_tags_in_output_dir,
 )
@@ -801,6 +802,41 @@ def dedup_l2_content_only(save_path: str) -> int:
     return kept_records
 
 
+def count_l2_final_content_records(save_path: str) -> int:
+    root = Path(save_path)
+    if not root.exists():
+        return 0
+
+    total = 0
+    for p in root.rglob("*"):
+        if not p.is_file():
+            continue
+        if p.suffix.lower() not in (".json", ".jsonl"):
+            continue
+        if "content" not in p.name.lower():
+            continue
+
+        if p.suffix.lower() == ".jsonl":
+            try:
+                lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
+            except Exception:
+                continue
+            total += sum(1 for line in lines if line.strip())
+            continue
+
+        if p.suffix.lower() == ".json":
+            try:
+                payload = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if isinstance(payload, list):
+                total += sum(1 for item in payload if isinstance(item, dict))
+            elif isinstance(payload, dict) and payload:
+                total += 1
+
+    return total
+
+
 def apply_crop_tags_to_l2_output(save_path: str, query: str, topic: str) -> None:
     files, records, tagged = annotate_crop_tags_in_output_dir(save_path, query=query, topic=topic)
     if files > 0:
@@ -828,6 +864,25 @@ def apply_self_media_tag_filter_to_l2_output(
         )
     else:
         print("[L2 self-media tags] no json/jsonl files to process")
+
+
+def apply_exclude_keyword_filter_to_l2_output(
+    save_path: str,
+    exclude_keywords: List[str],
+    keep_unmatched: bool = False,
+) -> None:
+    files, records, tagged, kept = annotate_and_filter_exclude_keywords_in_output_dir(
+        save_path,
+        exclude_keywords=exclude_keywords,
+        keep_unmatched=keep_unmatched,
+    )
+    if files > 0:
+        print(
+            f"[L2 exclude keywords] files={files}, records={records}, "
+            f"tagged={tagged}, kept={kept}, keep_unmatched={keep_unmatched}"
+        )
+    else:
+        print("[L2 exclude keywords] no json/jsonl files to process")
 
 
 def run_and_echo(cmd: List[str], cwd: Optional[str]) -> Tuple[int, str]:
@@ -884,7 +939,7 @@ def main() -> int:
     parser.add_argument("--window-size-days", type=int, default=1, help="window size in days")
     parser.add_argument("--source-config", default="", help="source-level override config JSON")
     parser.add_argument("--l2-project-path", default="", help="L2 MediaCrawler project path (default: local workflow-complex/scripts/MediaCrawler)")
-    parser.add_argument("--max-attempts-per-source", type=int, default=0, help="hard cap attempts per source (0 = no cap)")
+    parser.add_argument("--max-attempts-per-source", type=int, default=10, help="hard cap attempts per source (default: 10, 0 = no cap)")
     parser.add_argument("--retry-interval-sec", type=int, default=3, help="retry interval in non-continuous mode")
     parser.add_argument("--continue-on-error", action="store_true", help="continue to next source on failure")
     parser.add_argument("--dry-run", action="store_true", help="print commands only")
@@ -1135,8 +1190,16 @@ def main() -> int:
                         source_output_subdir = str(Path(category) / sanitize_path_part(source))
                         achieved = 0
                         if route == "l2":
-                            achieved = dedup_l2_content_only(l2_save_path)
+                            dedup_l2_content_only(l2_save_path)
                             apply_crop_tags_to_l2_output(l2_save_path, query=window_query, topic=args.topic)
+                            raw_exclude_keywords = override.get("self_media_exclude_keywords", [])
+                            exclude_keywords = [str(item).strip() for item in raw_exclude_keywords if str(item).strip()] if isinstance(raw_exclude_keywords, list) else []
+                            if exclude_keywords:
+                                apply_exclude_keyword_filter_to_l2_output(
+                                    l2_save_path,
+                                    exclude_keywords=exclude_keywords,
+                                    keep_unmatched=False,
+                                )
                             raw_self_media_tags = override.get("self_media_tags", [])
                             self_media_tags = [str(item).strip() for item in raw_self_media_tags if str(item).strip()] if isinstance(raw_self_media_tags, list) else []
                             if self_media_tags:
@@ -1146,6 +1209,7 @@ def main() -> int:
                                     match_mode=str(override.get("self_media_tag_match_mode", "any")).strip().lower() or "any",
                                     keep_unmatched=bool(override.get("self_media_keep_unmatched", False)),
                                 )
+                            achieved = count_l2_final_content_records(l2_save_path)
                         else:
                             overview_records, _, _, _, _ = load_existing_overview(
                                 args.topic,
@@ -1205,14 +1269,6 @@ def main() -> int:
                                 print(f"[{idx}/{total}] stop window={window_label}: no growth for {idle_rounds} rounds")
                                 continue
                         else:
-                            if route == "l2":
-                                source_done = True
-                                print(
-                                    f"[{idx}/{total}] stop window={window_label}: "
-                                    f"L2 single-pass mode finished, achieved={achieved}, required={required}. "
-                                    "Skip rerun to avoid reopening browser and recrawling duplicates"
-                                )
-                                continue
                             if achieved >= required:
                                 source_done = True
                                 print(
