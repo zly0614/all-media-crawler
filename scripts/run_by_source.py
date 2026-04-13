@@ -220,6 +220,33 @@ def build_classified_output_dir(output_root: Path, topic: str, category: str, so
     )
 
 
+def build_topic_summary_path(output_root: Path, topic: str) -> Path:
+    return output_root / sanitize_path_part(topic) / "topic-summary.json"
+
+
+def write_topic_summary(
+    output_root: Path,
+    topic: str,
+    source_results: List[Dict[str, Any]],
+    success_count: int,
+    failed_count: int,
+) -> Path:
+    topic_dir = output_root / sanitize_path_part(topic)
+    topic_dir.mkdir(parents=True, exist_ok=True)
+    summary_path = build_topic_summary_path(output_root, topic)
+    summary = {
+        "topic": topic,
+        "topicPath": str(topic_dir.resolve()),
+        "updatedAt": datetime.now().isoformat(timespec="seconds"),
+        "sourceCount": len(source_results),
+        "succeeded": int(success_count),
+        "failed": int(failed_count),
+        "sources": source_results,
+    }
+    summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    return summary_path
+
+
 def build_l1_command(
     source: str,
     args: argparse.Namespace,
@@ -981,6 +1008,24 @@ def main() -> int:
     l1_count = 0
     l2_count = 0
     user_stopped = False
+    topic_source_results: List[Dict[str, Any]] = []
+
+    def record_topic_source_result(result: Dict[str, Any]) -> None:
+        source_key = str(result.get("source", "")).strip().lower()
+        for i, item in enumerate(topic_source_results):
+            if str(item.get("source", "")).strip().lower() == source_key:
+                topic_source_results[i] = result
+                break
+        else:
+            topic_source_results.append(result)
+        summary_path = write_topic_summary(
+            out_root,
+            args.topic,
+            topic_source_results,
+            success_count=success,
+            failed_count=failed,
+        )
+        print(f"[topic] summary updated: {summary_path}")
 
     try:
         for idx, source in enumerate(sources, start=1):
@@ -991,14 +1036,31 @@ def main() -> int:
             route, platform = resolve_route(source, override)
             category = resolve_source_category(source, route, override)
             source_output_dir = build_classified_output_dir(out_root, args.topic, category, source)
+            source_result: Dict[str, Any] = {
+                "source": source,
+                "category": category,
+                "route": route,
+                "platform": platform,
+                "outputPath": str(source_output_dir.resolve()),
+                "status": "pending",
+                "required": 0,
+                "achieved": 0,
+                "attempts": 0,
+                "windows": [render_window_label(start, end) for start, end in windows],
+                "message": "",
+                "exitCode": 0,
+                "summaryPath": "",
+            }
             if route == "l2":
                 l2_count += 1
                 if not platform:
                     print(f"\n[{idx}/{total}] source={source} missing L2 platform")
                     print('set source-config like {"route":"l2","platform":"wb|xhs|dy..."}')
                     failed += 1
-                    if not args.continue_on_error:
-                        return 2
+                    source_result["status"] = "failed"
+                    source_result["message"] = "missing L2 platform"
+                    source_result["exitCode"] = 2
+                    record_topic_source_result(source_result)
                     continue
 
                 if str(override.get("l2_lt", "qrcode")).strip().lower() == "cookie":
@@ -1012,8 +1074,10 @@ def main() -> int:
                             f"\n[{idx}/{total}] source={source} uses cookie login but no cookie config found "
                             f"(expected default file: {default_l2_cookie_file(source)})"
                         )
-                        if not args.continue_on_error:
-                            return 2
+                        source_result["status"] = "failed"
+                        source_result["message"] = f"missing cookie config: {default_l2_cookie_file(source)}"
+                        source_result["exitCode"] = 2
+                        record_topic_source_result(source_result)
                         continue
 
                 cmd, l2_save_path = build_l2_command(source, platform, args, override, source_output_dir)
@@ -1093,6 +1157,7 @@ def main() -> int:
             required = int(override.get("required_count", args.required_per_source))
             if required <= 0:
                 required = int(override.get("limit", args.limit))
+            source_result["required"] = required
             source_success = True
             for window_idx, (window_start, window_end) in enumerate(windows, start=1):
                 window_label = render_window_label(window_start, window_end)
@@ -1124,6 +1189,7 @@ def main() -> int:
 
                 while not source_done:
                     attempt += 1
+                    source_result["attempts"] = attempt
                     run_cmd = list(cmd)
 
                     if route == "l1":
@@ -1228,9 +1294,14 @@ def main() -> int:
                             article_count=achieved,
                         )
                         print(f"[{idx}/{total}] summary updated: {summary_path}")
+                        source_result["achieved"] = achieved
+                        source_result["summaryPath"] = str(summary_path)
 
                         if achieved >= required:
                             source_done = True
+                            source_result["status"] = "succeeded"
+                            source_result["message"] = f"reached limit: {achieved}/{required}"
+                            source_result["exitCode"] = 0
                             print(
                                 f"[{idx}/{total}] stop window={window_label}: "
                                 f"reached limit, achieved={achieved}, required={required}"
@@ -1240,6 +1311,11 @@ def main() -> int:
                         # Page-scanning special routes determine exhaustion inside their own crawler.
                         if route in {"people", "news_cn", "farmer", "sohu", "paper_people"}:
                             source_done = True
+                            source_result["status"] = "partial"
+                            source_result["message"] = (
+                                f"exhausted available pages/content before reaching limit: {achieved}/{required}"
+                            )
+                            source_result["exitCode"] = 0
                             print(
                                 f"[{idx}/{total}] stop window={window_label}: "
                                 f"exhausted available pages/content before reaching limit, "
@@ -1261,16 +1337,27 @@ def main() -> int:
 
                             if args.continuous_max_rounds > 0 and attempt >= args.continuous_max_rounds:
                                 source_done = True
+                                source_result["status"] = "partial"
+                                source_result["message"] = (
+                                    f"reached continuous-max-rounds={args.continuous_max_rounds}, achieved={achieved}"
+                                )
+                                source_result["exitCode"] = 0
                                 print(f"[{idx}/{total}] stop window={window_label}: reached continuous-max-rounds={args.continuous_max_rounds}")
                                 continue
 
                             if idle_rounds >= max(1, args.continuous_idle_rounds):
                                 source_done = True
+                                source_result["status"] = "partial"
+                                source_result["message"] = f"no growth for {idle_rounds} rounds, achieved={achieved}"
+                                source_result["exitCode"] = 0
                                 print(f"[{idx}/{total}] stop window={window_label}: no growth for {idle_rounds} rounds")
                                 continue
                         else:
                             if achieved >= required:
                                 source_done = True
+                                source_result["status"] = "succeeded"
+                                source_result["message"] = f"reached limit: {achieved}/{required}"
+                                source_result["exitCode"] = 0
                                 print(
                                     f"[{idx}/{total}] stop window={window_label}: "
                                     f"reached limit, achieved={achieved}, required={required}"
@@ -1282,13 +1369,18 @@ def main() -> int:
                             )
                     else:
                         print(f"[{idx}/{total}] run failed: source={source}, exit={code}")
+                        source_result["status"] = "failed"
+                        source_result["message"] = f"run failed, exit={code}"
+                        source_result["exitCode"] = code
 
                     if args.max_attempts_per_source > 0 and attempt >= args.max_attempts_per_source:
                         failed += 1
                         source_success = False
+                        source_result["status"] = "failed"
+                        source_result["message"] = f"reached max-attempts-per-source={args.max_attempts_per_source}"
+                        if not source_result["exitCode"]:
+                            source_result["exitCode"] = 3
                         print(f"[{idx}/{total}] give up source={source} window={window_label}: reached max-attempts-per-source")
-                        if not args.continue_on_error:
-                            return 3
                         source_done = True
                         continue
 
@@ -1300,9 +1392,28 @@ def main() -> int:
 
             if source_success:
                 success += 1
+                if source_result["status"] == "pending":
+                    source_result["status"] = "succeeded"
+                    source_result["message"] = f"finished with achieved={source_result['achieved']}"
+                    source_result["exitCode"] = 0
+            else:
+                source_result["status"] = "failed"
+                if not source_result["message"]:
+                    source_result["message"] = "source failed"
+                if not source_result["exitCode"]:
+                    source_result["exitCode"] = 3
+            record_topic_source_result(source_result)
     except KeyboardInterrupt:
         user_stopped = True
         print("\nInterrupted by user, exiting gracefully...")
+
+    write_topic_summary(
+        out_root,
+        args.topic,
+        topic_source_results,
+        success_count=success,
+        failed_count=failed,
+    )
 
     print("\nAll sources finished")
     print(f"Total sources: {total}")
