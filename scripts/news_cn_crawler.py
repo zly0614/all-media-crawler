@@ -141,7 +141,15 @@ def text_quality_score(text: str) -> float:
     chinese = len(re.findall(r"[\u4e00-\u9fff]", text))
     replacement = text.count("\ufffd")
     latin_noise = len(re.findall(r"[ÃÂÐÕÎæøåçðþ]", text))
-    return (chinese / max(length, 1)) - (replacement / max(length, 1)) - (latin_noise / max(length, 1))
+    mojibake_hits = sum(text.count(token) for token in [
+        "鏂", "鍥", "涓", "鐨", "锛", "銆", "鈥", "鍙", "鏈", "鏃", "浠", "鍚", "閲", "闂", "璁", "缃",
+    ])
+    return (
+        (chinese / max(length, 1))
+        - (replacement / max(length, 1))
+        - (latin_noise / max(length, 1))
+        - ((mojibake_hits * 2) / max(length, 1))
+    )
 
 
 def try_fix_utf8_gbk_mojibake(text: str) -> Optional[str]:
@@ -152,6 +160,14 @@ def try_fix_utf8_gbk_mojibake(text: str) -> Optional[str]:
     except Exception:
         return None
     return None
+
+
+def decode_response_text(response: requests.Response, preferred: str = "utf-8") -> str:
+    raw = response.content or b""
+    if not raw:
+        return response.text or ""
+    header_encoding = response.encoding if hasattr(response, "encoding") else None
+    return decode_html(raw, preferred=preferred, header_encoding=header_encoding)
 
 
 def decode_html(raw: bytes, preferred: str, header_encoding: Optional[str]) -> str:
@@ -341,7 +357,7 @@ def fetch_search_page(
     )
     if response is None:
         raise RuntimeError("search response is empty")
-    data = json.loads(response.text)
+    data = json.loads(decode_response_text(response, preferred="utf-8"))
     content = data.get("content") or {}
     if not isinstance(content, dict):
         content = {}
