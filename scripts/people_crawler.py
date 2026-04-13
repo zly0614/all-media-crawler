@@ -9,13 +9,15 @@ import json
 import math
 import random
 import re
+import shutil
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
-from urllib.parse import urljoin
+from urllib.parse import urlencode, urljoin
 
 import requests
 from bs4 import BeautifulSoup
@@ -115,15 +117,53 @@ def make_session() -> requests.Session:
     return session
 
 
+def fetch_json_via_curl(url: str, timeout: int, params: Optional[Dict[str, object]] = None) -> Dict[str, object]:
+    curl_bin = shutil.which("curl")
+    if not curl_bin:
+        raise RuntimeError("curl not found for fallback request")
+    full_url = url
+    if params:
+        full_url = f"{url}?{urlencode(params, doseq=True)}"
+    cmd = [
+        curl_bin,
+        "--silent",
+        "--show-error",
+        "--fail",
+        "--location",
+        "--compressed",
+        "--max-time",
+        str(timeout),
+        "--header",
+        f"User-Agent: {random.choice(USER_AGENTS)}",
+        "--header",
+        "Accept: application/json, text/plain, */*",
+        "--header",
+        "Referer: http://search.people.cn/",
+        full_url,
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
+    return json.loads(result.stdout)
+
+
 def fetch_json(session: requests.Session, url: str, timeout: int, params: Optional[Dict[str, object]] = None) -> Dict[str, object]:
     headers = {
         "User-Agent": random.choice(USER_AGENTS),
         "Accept": "application/json, text/plain, */*",
         "Referer": "http://search.people.cn/",
     }
-    response = session.get(url, headers=headers, params=params or {}, timeout=timeout)
-    response.raise_for_status()
-    return response.json()
+    try:
+        response = session.get(url, headers=headers, params=params or {}, timeout=timeout)
+        response.raise_for_status()
+        return response.json()
+    except requests.HTTPError as exc:
+        status_code = exc.response.status_code if exc.response is not None else 0
+        if status_code not in {403, 405}:
+            raise
+        try:
+            return fetch_json_via_curl(url, timeout, params=params)
+        except Exception:
+            raise exc
+
 
 
 def discover_people_search_articles(
