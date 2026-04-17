@@ -39,9 +39,11 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.append(str(ROOT_DIR))
 
 from scripts.content_tagging import (
+    annotate_and_filter_crop_relevance_in_output_dir,
     annotate_and_filter_exclude_keywords_in_output_dir,
     annotate_and_filter_self_media_tags_in_output_dir,
     annotate_crop_tags_in_output_dir,
+    detect_crop_targets,
 )
 from scripts.output_overview import load_existing_overview, write_source_summary
 
@@ -310,9 +312,10 @@ def build_l2_command(
     search_type = str(override.get("l2_type", "search")).strip() or "search"
     lt = str(override.get("l2_lt", "qrcode")).strip() or "qrcode"
     headless = str(override.get("l2_headless", "false")).strip() or "false"
-    enable_cdp_mode = str(override.get("l2_enable_cdp_mode", "true")).strip() or "true"
+    enable_cdp_mode = ""
+    if "l2_enable_cdp_mode" in override:
+        enable_cdp_mode = str(override.get("l2_enable_cdp_mode", "")).strip()
     keywords = str(override.get("keywords", args.query)).strip() or args.query
-    max_notes_count = str(override.get("limit", args.limit))
     max_comments_count_singlenotes = str(override.get("l2_max_comments_count_singlenotes", 20))
 
     cmd = [
@@ -329,15 +332,13 @@ def build_l2_command(
         keywords,
         "--headless",
         headless,
-        "--enable_cdp_mode",
-        enable_cdp_mode,
-        "--max_notes_count",
-        max_notes_count,
         "--max_comments_count_singlenotes",
         max_comments_count_singlenotes,
         "--save_data_path",
         str(save_path.resolve()),
     ]
+    if enable_cdp_mode:
+        cmd.extend(["--enable_cdp_mode", enable_cdp_mode])
 
     # Cookie login support (priority: explicit cookie > cookie_file > cookie_env)
     cookie = str(override.get("l2_cookie", "")).strip()
@@ -364,6 +365,9 @@ def build_l2_command(
     extra = override.get("l2_extra_args", [])
     if isinstance(extra, list):
         cmd.extend([str(x) for x in extra])
+    use_xvfb = bool(override.get("l2_use_xvfb", False))
+    if use_xvfb:
+        cmd = ["xvfb-run", "-a"] + cmd
     return cmd, str(save_path.resolve())
 
 
@@ -467,6 +471,9 @@ def build_news_cn_command(
         cmd.extend(["--cookie", cookie])
     elif cookie_file:
         cmd.extend(["--cookie-file", cookie_file])
+    extra = override.get("extra_args", [])
+    if isinstance(extra, list):
+        cmd.extend([str(x) for x in extra])
     if output_root:
         cmd.extend(["--output-root", output_root])
     if output_subdir:
@@ -872,6 +879,20 @@ def apply_crop_tags_to_l2_output(save_path: str, query: str, topic: str) -> None
         print("[L2 crop tags] no json/jsonl files to process")
 
 
+def apply_crop_relevance_filter_to_l2_output(save_path: str, crop_targets: List[str]) -> None:
+    files, records, tagged, kept = annotate_and_filter_crop_relevance_in_output_dir(
+        save_path,
+        crop_targets=crop_targets,
+    )
+    if files > 0:
+        print(
+            f"[L2 crop relevance] files={files}, records={records}, "
+            f"tagged={tagged}, kept={kept}, targets={','.join(crop_targets)}"
+        )
+    else:
+        print("[L2 crop relevance] no json/jsonl files to process")
+
+
 def apply_self_media_tag_filter_to_l2_output(
     save_path: str,
     tag_keywords: List[str],
@@ -1258,6 +1279,13 @@ def main() -> int:
                         if route == "l2":
                             dedup_l2_content_only(l2_save_path)
                             apply_crop_tags_to_l2_output(l2_save_path, query=window_query, topic=args.topic)
+                            crop_targets = detect_crop_targets(query=window_query, topic=args.topic)
+                            require_crop_relevance = bool(override.get("self_media_require_crop_relevance", True))
+                            if require_crop_relevance and crop_targets:
+                                apply_crop_relevance_filter_to_l2_output(
+                                    l2_save_path,
+                                    crop_targets=crop_targets,
+                                )
                             raw_exclude_keywords = override.get("self_media_exclude_keywords", [])
                             exclude_keywords = [str(item).strip() for item in raw_exclude_keywords if str(item).strip()] if isinstance(raw_exclude_keywords, list) else []
                             if exclude_keywords:
@@ -1429,6 +1457,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-
-

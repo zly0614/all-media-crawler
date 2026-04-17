@@ -2,7 +2,7 @@
   "query": "小麦",
   "topic": "小麦",
   "sources": "sohu.com,people.com.cn,farmer.com.cn,chinanews.com.cn,news.cn,cctv.com",
-  "output_root": "output",
+  "output_root": "/data",
   "continue_on_error": true,
   "continuous": true,
   "required_per_source": 10,

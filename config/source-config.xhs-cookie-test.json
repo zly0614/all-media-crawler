@@ -1,0 +1,10 @@
+{
+  "xiaohongshu.com": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "xhs",
+    "l2_lt": "cookie",
+    "l2_headless": "true",
+    "limit": 20
+  }
+}

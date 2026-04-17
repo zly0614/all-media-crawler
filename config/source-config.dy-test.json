@@ -1,0 +1,10 @@
+{
+  "douyin.com": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "dy",
+    "l2_lt": "cookie",
+    "l2_headless": "true",
+    "limit": 20
+  }
+}

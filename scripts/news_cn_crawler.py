@@ -144,11 +144,14 @@ def text_quality_score(text: str) -> float:
     mojibake_hits = sum(text.count(token) for token in [
         "鏂", "鍥", "涓", "鐨", "锛", "銆", "鈥", "鍙", "鏈", "鏃", "浠", "鍚", "閲", "闂", "璁", "缃",
     ])
+    # Reward Chinese coverage, but strongly penalize classic UTF-8-as-GBK mojibake.
+    # Some news.cn pages are valid UTF-8 HTML with lots of Chinese, and a weak penalty
+    # can mistakenly score GBK-decoded garbage above the correct UTF-8 text.
     return (
         (chinese / max(length, 1))
-        - (replacement / max(length, 1))
-        - (latin_noise / max(length, 1))
-        - ((mojibake_hits * 2) / max(length, 1))
+        - ((replacement * 3) / max(length, 1))
+        - ((latin_noise * 2) / max(length, 1))
+        - ((mojibake_hits * 10) / max(length, 1))
     )
 
 
@@ -556,11 +559,14 @@ def run(args: argparse.Namespace) -> int:
             pass
     warm_up_search_session(session, scraper, args.timeout)
     topic = args.topic or args.query or "news_cn"
-    existing_records, existing_urls, seen_urls, seen_titles, existing_folder_names = load_existing_overview(
-        topic,
-        output_root=args.output_root,
-        output_subdir=args.output_subdir,
-    )
+    if args.force_recrawl:
+        existing_records, existing_urls, seen_urls, seen_titles, existing_folder_names = [], [], set(), set(), set()
+    else:
+        existing_records, existing_urls, seen_urls, seen_titles, existing_folder_names = load_existing_overview(
+            topic,
+            output_root=args.output_root,
+            output_subdir=args.output_subdir,
+        )
     existing_count = len(existing_records)
     target_count = max(1, args.limit)
     page_no = 1
@@ -571,7 +577,9 @@ def run(args: argparse.Namespace) -> int:
     articles: List[Article] = []
     crawl_attempt = 0
 
-    if existing_count:
+    if args.force_recrawl:
+        print("已启用强制重抓：忽略现有 URL/标题/JSON 去重状态。")
+    elif existing_count:
         print(f"检测到本地已有文章: {existing_count}，将按增量模式继续抓取。")
 
     while existing_count + len(articles) < target_count and page_no <= page_limit:
@@ -714,6 +722,7 @@ def main() -> None:
     parser.add_argument("--by-relativity", type=int, default=DEFAULT_BY_RELATIVITY, help="sortField 参数")
     parser.add_argument("--cookie", default="", help="搜索请求使用的 Cookie 字符串")
     parser.add_argument("--cookie-file", default="", help="Cookie 文件路径")
+    parser.add_argument("--force-recrawl", action="store_true", help="忽略现有输出，按全新任务重新抓取")
     raise SystemExit(run(parser.parse_args()))
 
 
