@@ -55,6 +55,9 @@ DEFAULT_SITE_SEARCH = {
     "farmer.com.cn": "https://www.farmer.com.cn/farmer/search.shtml?key={query}&id=",
     "sohu.com": "https://search.sohu.com/?keyword={query}",
     "weibo.com": "https://s.weibo.com/weibo?q={query}",
+    "brownfieldagnews.com": "https://www.brownfieldagnews.com/?s={query}",
+    "agriculture.com": "https://www.agriculture.com/search?q={query}",
+    "timesofindia.indiatimes.com": "https://timesofindia.indiatimes.com/topic/{query}",
 }
 
 DEFAULT_SITE_ENCODING = {
@@ -66,6 +69,9 @@ DEFAULT_SITE_ENCODING = {
     "farmer.com.cn": "utf-8",
     "sohu.com": "utf-8",
     "weibo.com": "utf-8",
+    "brownfieldagnews.com": "utf-8",
+    "agriculture.com": "utf-8",
+    "timesofindia.indiatimes.com": "utf-8",
 }
 
 USER_AGENTS = [
@@ -100,6 +106,29 @@ def load_site_sources_from_reference() -> tuple[Dict[str, str], Dict[str, str]]:
 
 
 SITE_SEARCH, SITE_ENCODING = load_site_sources_from_reference()
+
+
+EXTERNAL_BROWSER_FALLBACK_DOMAINS = {
+    "brownfieldagnews.com",
+    "agriculture.com",
+}
+
+TRACKING_IMAGE_TOKENS = (
+    "/adsct",
+    "analytics.twitter.com",
+    "t.co/i/",
+    "facebook.com/tr",
+    "doubleclick.net",
+    "googletagmanager.com",
+    "google-analytics.com",
+    "addtoany",
+    "brn-twitter",
+    "brn-facebook",
+    "brn-youtube",
+    "brn-linkedin",
+    "outbrain",
+    "taboola",
+)
 
 
 @dataclass
@@ -158,6 +187,19 @@ def is_same_domain(url: str, domain: str) -> bool:
         return False
 
 
+def domain_needs_browser_fallback(url: str) -> bool:
+    host = (urlparse(url or "").hostname or "").lower()
+    return any(host == domain or host.endswith("." + domain) for domain in EXTERNAL_BROWSER_FALLBACK_DOMAINS)
+
+
+def looks_like_cloudflare_challenge(text: str) -> bool:
+    lowered = (text or "").lower()
+    return (
+        "attention required" in lowered
+        and "cloudflare" in lowered
+    ) or "cf-browser-verification" in lowered
+
+
 def looks_like_search_page(url: str) -> bool:
     u = url.lower()
     return any(x in u for x in ["search", "sou", "query", "keyword", "/s?"])
@@ -176,6 +218,34 @@ def looks_like_listing_page(url: str) -> bool:
         or "/column/" in path
         or "/channel/" in path
     )
+
+
+def is_brownfield_article_url(url: str) -> bool:
+    if not is_same_domain(url, "brownfieldagnews.com"):
+        return False
+    path = (urlparse(url).path or "").lower()
+    if path.startswith(("/news/", "/market-news/")):
+        return True
+    return False
+
+
+def is_timesofindia_article_url(url: str) -> bool:
+    if not is_same_domain(url, "timesofindia.indiatimes.com"):
+        return False
+    path = (urlparse(url).path or "").lower()
+    return "/articleshow/" in path and path.endswith(".cms")
+
+
+def is_agriculture_article_url(url: str) -> bool:
+    if not is_same_domain(url, "agriculture.com"):
+        return False
+    parsed = urlparse(url)
+    path = (parsed.path or "").lower()
+    if not path or path in {"/", "/search"}:
+        return False
+    if "/search" in path:
+        return False
+    return True
 
 
 VIDEO_LIVE_URL_TOKENS = [
@@ -272,6 +342,50 @@ def try_fix_utf8_gbk_mojibake(text: str) -> Optional[str]:
     return None
 
 
+def looks_like_english_document(text: str) -> bool:
+    if not text:
+        return False
+    sample = text[:50000]
+    lowered = sample.lower()
+    cjk_ratio = len(re.findall(r"[\u4e00-\u9fff]", sample)) / max(len(sample), 1)
+    if cjk_ratio > 0.03:
+        return False
+    html_signals = (
+        'lang="en',
+        "lang='en",
+        "og:locale",
+        "en_us",
+        "brownfield ag news",
+    )
+    english_words = len(
+        re.findall(
+            r"\b(the|and|for|with|from|that|this|were|will|farm|farmer|soybeans|corn|news)\b",
+            lowered,
+        )
+    )
+    return any(signal in lowered for signal in html_signals) or english_words >= 20
+
+
+def normalize_external_english_text(text: str) -> str:
+    """Clean common artifacts from English pages without applying Chinese mojibake repair."""
+    if not text:
+        return text
+    replacements = {
+        "閳ユ獨": "'s",
+        "閳ユ獧e": "'re",
+        "閳ユ獩": "'t",
+        "閳ユ獓": "'d",
+        "閳ユ凡": "'W",
+        "閳ワ拷": '"',
+        "螖": "",
+    }
+    for bad, good in replacements.items():
+        text = text.replace(bad, good)
+    text = re.sub(r"\s+([,.;:!?])", r"\1", text)
+    text = re.sub(r"\s{2,}", " ", text).strip()
+    return text
+
+
 def mojibake_indicator_score(text: str) -> float:
     if not text:
         return 0.0
@@ -317,6 +431,14 @@ def normalize_mojibake_text(text: str) -> str:
 
 
 def decode_html(raw: bytes, preferred: str, header_encoding: Optional[str]) -> str:
+    try:
+        utf8_text = raw.decode("utf-8", errors="replace")
+        replacement_ratio = utf8_text.count("\ufffd") / max(len(utf8_text), 1)
+        if replacement_ratio < 0.001 and looks_like_english_document(utf8_text):
+            return utf8_text
+    except Exception:
+        pass
+
     candidates: List[str] = []
     for enc in [header_encoding, detect_meta_charset(raw), "utf-8", "gb18030", "gbk", preferred]:
         if enc:
@@ -347,15 +469,52 @@ def decode_html(raw: bytes, preferred: str, header_encoding: Optional[str]) -> s
 
 def extract_time(soup: BeautifulSoup) -> str:
     candidates = []
-    for tag in soup.select("meta[property='article:published_time'], meta[name='publishdate'], meta[name='pubdate']"):
+    for tag in soup.select(
+        "meta[property='article:published_time'], "
+        "meta[property='article:modified_time'], "
+        "meta[name='publishdate'], meta[name='pubdate'], meta[itemprop='datePublished']"
+    ):
         value = tag.get("content", "").strip()
         if value:
             candidates.append(value)
+
+    for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
+        raw = script.string or script.get_text("", strip=True)
+        if not raw:
+            continue
+        try:
+            payload = json.loads(raw)
+        except Exception:
+            continue
+        stack = [payload]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, dict):
+                for key in ("datePublished", "dateCreated", "uploadDate", "dateModified"):
+                    value = str(item.get(key, "")).strip()
+                    if value:
+                        candidates.append(value)
+                        break
+                for value in item.values():
+                    if isinstance(value, (dict, list)):
+                        stack.append(value)
+            elif isinstance(item, list):
+                stack.extend(value for value in item if isinstance(value, (dict, list)))
 
     text = soup.get_text(" ", strip=True)
     m = re.search(r"(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}(?:日)?(?:\s+\d{1,2}:\d{1,2}(?::\d{1,2})?)?)", text)
     if m:
         candidates.append(m.group(1))
+    m = re.search(
+        r"\b("
+        r"Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+        r"Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Sept|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?"
+        r")\s+\d{1,2},\s+\d{4}\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        candidates.append(m.group(0))
 
     return candidates[0] if candidates else datetime.now().strftime("%Y-%m-%d")
 
@@ -375,12 +534,216 @@ def extract_images(soup: BeautifulSoup, base_url: str, max_images: int = 30) -> 
             continue
         if src.lower().endswith(".gif"):
             continue
+        if any(token in src.lower() for token in TRACKING_IMAGE_TOKENS):
+            continue
+        if "logo" in src.lower():
+            continue
         if src not in seen:
             seen.add(src)
             images.append(src)
         if len(images) >= max_images:
             break
     return images
+
+
+def extract_brownfield_article_content(soup: BeautifulSoup, base_url: str) -> Optional[Dict]:
+    if not is_same_domain(base_url, "brownfieldagnews.com"):
+        return None
+
+    title = ""
+    for selector in ("h1.entry-title", "h1", "meta[property='og:title']"):
+        node = soup.select_one(selector)
+        if not node:
+            continue
+        if node.name == "meta":
+            title = clean_text(str(node.get("content", "")))
+        else:
+            title = clean_text(node.get_text(" ", strip=True))
+        if title:
+            break
+    if not title and soup.title:
+        title = clean_text(soup.title.get_text(" ", strip=True))
+    title = re.sub(r"\s*[-|]\s*Brownfield Ag News\s*$", "", title).strip() or "untitled"
+
+    body_root = soup.body or soup
+    body_text = body_root.get_text("\n", strip=True)
+    body_text = re.sub(r"\n{3,}", "\n\n", body_text)
+    start_candidates = [
+        title.upper(),
+        title,
+    ]
+    start_idx = -1
+    for marker in start_candidates:
+        if not marker:
+            continue
+        start_idx = body_text.rfind(marker)
+        if start_idx >= 0:
+            start_idx += len(marker)
+            break
+    if start_idx < 0:
+        start_idx = 0
+
+    article_text = body_text[start_idx:].strip()
+    end_markers = [
+        "\n0 comments",
+        "\nTags:",
+        "\nStay Up to Date",
+        "\nSubscribe",
+        "\nComments",
+        "\nLeave a Reply",
+        "\nBrownfield Ag News",
+    ]
+    for marker in end_markers:
+        idx = article_text.find(marker)
+        if idx > 200:
+            article_text = article_text[:idx].strip()
+            break
+
+    article_text = clean_text(article_text)
+    # Drop category/date boilerplate that appears immediately before the lead.
+    article_text = re.sub(r"^NEWS\s+", "", article_text, flags=re.IGNORECASE)
+    article_text = normalize_external_english_text(article_text)
+    if len(article_text) < 120:
+        description = soup.select_one("meta[property='og:description']")
+        if description:
+            article_text = normalize_external_english_text(clean_text(str(description.get("content", ""))))
+    if len(article_text) < 120:
+        return None
+
+    return {
+        "title": title,
+        "published_date": extract_time(soup),
+        "full_text": article_text,
+        "images": extract_images(soup, base_url),
+    }
+
+
+def extract_timesofindia_article_content(soup: BeautifulSoup, base_url: str) -> Optional[Dict]:
+    if not is_same_domain(base_url, "timesofindia.indiatimes.com"):
+        return None
+
+    title = ""
+    for selector in ("meta[property='og:title']", "h1", "title"):
+        node = soup.select_one(selector)
+        if not node:
+            continue
+        if node.name == "meta":
+            title = clean_text(str(node.get("content", "")))
+        else:
+            title = clean_text(node.get_text(" ", strip=True))
+        if title:
+            break
+    title = re.sub(r"\s*\|\s*.*?Times of India.*$", "", title, flags=re.IGNORECASE).strip() or "untitled"
+
+    body_selectors = [
+        "div[data-articlebody='1']",
+        "div._s30J.clearfix",
+        "div[itemprop='articleBody']",
+        "article",
+    ]
+    body_text = ""
+    for selector in body_selectors:
+        node = soup.select_one(selector)
+        if not node:
+            continue
+        body_text = node.get_text(" ", strip=True)
+        body_text = clean_text(body_text)
+        if len(body_text) > 200:
+            break
+
+    if not body_text:
+        return None
+
+    body_text = re.sub(
+        r"\b\d{2}:\d{2}\s+[^.]{0,120}?You Should(?:n't| not) Miss\.?\s*",
+        " ",
+        body_text,
+        flags=re.IGNORECASE,
+    )
+    end_markers = [
+        "End of Article",
+        "Read More",
+        "Top Trending",
+        "Follow us on social media",
+    ]
+    for marker in end_markers:
+        idx = body_text.find(marker)
+        if idx > 200:
+            body_text = body_text[:idx].strip()
+            break
+
+    body_text = normalize_external_english_text(clean_text(body_text))
+    if len(body_text) < 120:
+        return None
+
+    return {
+        "title": title,
+        "published_date": extract_time(soup),
+        "full_text": body_text,
+        "images": extract_images(soup, base_url),
+    }
+
+
+def extract_agriculture_article_content(soup: BeautifulSoup, base_url: str) -> Optional[Dict]:
+    if not is_same_domain(base_url, "agriculture.com"):
+        return None
+
+    title = ""
+    for selector in ("meta[property='og:title']", "h1", "title"):
+        node = soup.select_one(selector)
+        if not node:
+            continue
+        if node.name == "meta":
+            title = clean_text(str(node.get("content", "")))
+        else:
+            title = clean_text(node.get_text(" ", strip=True))
+        if title:
+            break
+    title = re.sub(r"\s*\|\s*Successful Farming.*$", "", title, flags=re.IGNORECASE).strip() or "untitled"
+    title = title.replace("每", "-")
+
+    body_selectors = [
+        "article",
+        "[data-testid='article-content']",
+        "div[class*='article']",
+        "div[class*='content']",
+    ]
+    body_text = ""
+    for selector in body_selectors:
+        node = soup.select_one(selector)
+        if not node:
+            continue
+        body_text = clean_text(node.get_text(" ", strip=True))
+        if len(body_text) > 200:
+            break
+
+    if not body_text:
+        return None
+
+    body_text = re.sub(r"^SKIP TO CONTENT\s+", "", body_text, flags=re.IGNORECASE)
+    end_markers = [
+        "Was this page helpful?",
+        "Advertisement",
+        "Read More",
+        "More from",
+    ]
+    for marker in end_markers:
+        idx = body_text.find(marker)
+        if idx > 200:
+            body_text = body_text[:idx].strip()
+            break
+
+    body_text = normalize_external_english_text(clean_text(body_text))
+    body_text = body_text.replace("每", "-")
+    if len(body_text) < 120:
+        return None
+
+    return {
+        "title": title,
+        "published_date": extract_time(soup),
+        "full_text": body_text,
+        "images": extract_images(soup, base_url),
+    }
 
 
 def extract_people_paper_article_content(soup: BeautifulSoup, base_url: str) -> Optional[Dict]:
@@ -420,6 +783,18 @@ def extract_people_paper_article_content(soup: BeautifulSoup, base_url: str) -> 
 
 def extract_article_content(html: str, base_url: str) -> Optional[Dict]:
     soup = BeautifulSoup(html, "html.parser")
+
+    brownfield = extract_brownfield_article_content(soup, base_url)
+    if brownfield:
+        return brownfield
+
+    agriculture = extract_agriculture_article_content(soup, base_url)
+    if agriculture:
+        return agriculture
+
+    timesofindia = extract_timesofindia_article_content(soup, base_url)
+    if timesofindia:
+        return timesofindia
 
     people_paper = extract_people_paper_article_content(soup, base_url)
     if people_paper:
@@ -531,9 +906,14 @@ def fetch_html(session: requests.Session, scraper, url: str, timeout: int, encod
     }
     try:
         resp = session.get(url, headers=headers, timeout=timeout, allow_redirects=True)
-        if resp.status_code >= 400:
+        decoded = decode_html(resp.content, preferred=encoding, header_encoding=resp.encoding)
+        if resp.status_code >= 400 or looks_like_cloudflare_challenge(decoded):
+            if domain_needs_browser_fallback(url):
+                browser_html = fetch_html_with_browser(url, timeout=timeout)
+                if browser_html:
+                    return browser_html
             raise RuntimeError(f"HTTP {resp.status_code}")
-        return decode_html(resp.content, preferred=encoding, header_encoding=resp.encoding)
+        return decoded
     except SSLError:
         try:
             # Fallback for sites with broken TLS chains in current network path.
@@ -546,15 +926,45 @@ def fetch_html(session: requests.Session, scraper, url: str, timeout: int, encod
             pass
     except Exception:
         if scraper is None:
+            if domain_needs_browser_fallback(url):
+                return fetch_html_with_browser(url, timeout=timeout)
             return None
         try:
             resp = scraper.get(url, headers=headers, timeout=timeout)
-            if resp.status_code >= 400:
-                return None
             header_enc = resp.encoding if hasattr(resp, "encoding") else None
-            return decode_html(resp.content, preferred=encoding, header_encoding=header_enc)
+            decoded = decode_html(resp.content, preferred=encoding, header_encoding=header_enc)
+            if resp.status_code >= 400 or looks_like_cloudflare_challenge(decoded):
+                if domain_needs_browser_fallback(url):
+                    return fetch_html_with_browser(url, timeout=timeout)
+                return None
+            return decoded
         except Exception:
+            if domain_needs_browser_fallback(url):
+                return fetch_html_with_browser(url, timeout=timeout)
             return None
+
+
+def fetch_html_with_browser(url: str, timeout: int) -> Optional[str]:
+    try:
+        from playwright.sync_api import sync_playwright  # type: ignore
+    except Exception as exc:
+        print(f"[browser fallback] playwright unavailable={exc}")
+        return None
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            page = browser.new_page(user_agent=random.choice(USER_AGENTS))
+            page.goto(url, wait_until="domcontentloaded", timeout=max(timeout, 30) * 1000)
+            page.wait_for_timeout(6000)
+            html_text = page.content()
+            browser.close()
+            if looks_like_cloudflare_challenge(html_text):
+                return None
+            return html_text
+    except Exception as exc:
+        print(f"[browser fallback] failed: {url} err={exc}")
+        return None
 
 
 def fetch_chinanews_search_html(
@@ -752,6 +1162,7 @@ def extract_generic_search_total_pages(search_url: str, raw_html: str) -> int:
         r"[?&]page=(\d+)",
         r"[?&]curPage=(\d+)",
         r"[?&]pageNum=(\d+)",
+        r"/page/(\d+)/",
         r"共\s*(\d+)\s*页",
         r"第\s*\d+\s*/\s*(\d+)\s*页",
     ]:
@@ -780,6 +1191,13 @@ def extract_generic_search_total_pages(search_url: str, raw_html: str) -> int:
                     candidates.add(int(value))
 
     return max(candidates) if candidates else 0
+
+
+def build_brownfield_search_url(query: str, page: int) -> str:
+    encoded_query = quote(query)
+    if page <= 1:
+        return f"https://www.brownfieldagnews.com/?s={encoded_query}"
+    return f"https://www.brownfieldagnews.com/page/{page}/?s={encoded_query}"
 
 
 def discover_people_search_urls(
@@ -989,7 +1407,10 @@ def discover_urls_for_site(
     if not tpl:
         return [], 0
 
-    search_url = tpl.format(query=quote(query))
+    if domain == "brownfieldagnews.com":
+        search_url = build_brownfield_search_url(query, page)
+    else:
+        search_url = tpl.format(query=quote(query))
     if domain == "chinanews.com.cn":
         html = fetch_chinanews_search_html(
             session=session,
@@ -999,7 +1420,7 @@ def discover_urls_for_site(
             page=page,
         )
     else:
-        if page > 1:
+        if page > 1 and domain != "brownfieldagnews.com":
             sep = "&" if "?" in search_url else "?"
             search_url = f"{search_url}{sep}page={page}"
         html = fetch_html(session, scraper, search_url, timeout, "utf-8")
@@ -1079,6 +1500,28 @@ def discover_urls_for_site(
                 if len(found) >= per_site_limit:
                     return found, detected_total_pages
 
+    if domain == "agriculture.com":
+        for a in soup.select("a.mntl-document-card[href]"):
+            href = clean_text(a.get("href") or "")
+            if not href:
+                continue
+            if href.startswith("//"):
+                href = "https:" + href
+            elif href.startswith("/"):
+                href = urljoin(search_url, href)
+            if not href.startswith("http"):
+                continue
+            if not is_same_domain(href, domain):
+                continue
+            if not is_agriculture_article_url(href):
+                continue
+            if href in seen:
+                continue
+            seen.add(href)
+            found.append(href)
+            if len(found) >= per_site_limit:
+                return found, detected_total_pages
+
     for a in soup.find_all("a"):
         href = (a.get("href") or "").strip()
         if not href:
@@ -1090,6 +1533,12 @@ def discover_urls_for_site(
         if not href.startswith("http"):
             continue
         if not is_same_domain(href, domain):
+            continue
+        if domain == "brownfieldagnews.com" and not is_brownfield_article_url(href):
+            continue
+        if domain == "agriculture.com" and not is_agriculture_article_url(href):
+            continue
+        if domain == "timesofindia.indiatimes.com" and not is_timesofindia_article_url(href):
             continue
         if looks_like_search_page(href):
             continue

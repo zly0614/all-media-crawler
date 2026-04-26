@@ -31,6 +31,18 @@
     "weibo.com": {
       "searchUrl": "https://s.weibo.com/weibo?q={query}",
       "encoding": "utf-8"
+    },
+    "brownfieldagnews.com": {
+      "searchUrl": "https://www.brownfieldagnews.com/?s={query}",
+      "encoding": "utf-8"
+    },
+    "agriculture.com": {
+      "searchUrl": "https://www.agriculture.com/search?q={query}",
+      "encoding": "utf-8"
+    },
+    "timesofindia.indiatimes.com": {
+      "searchUrl": "https://timesofindia.indiatimes.com/topic/{query}",
+      "encoding": "utf-8"
     }
   }
 }

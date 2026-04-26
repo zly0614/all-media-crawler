@@ -1,0 +1,14 @@
+{
+  "brownfieldagnews.com": {
+    "route": "l1",
+    "category": "external_sites"
+  },
+  "agriculture.com": {
+    "route": "l1",
+    "category": "external_sites"
+  },
+  "timesofindia.indiatimes.com": {
+    "route": "l1",
+    "category": "external_sites"
+  }
+}
