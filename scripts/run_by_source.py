@@ -27,6 +27,7 @@ import difflib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -39,13 +40,15 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.append(str(ROOT_DIR))
 
 from scripts.content_tagging import (
-    annotate_and_filter_crop_relevance_in_output_dir,
     annotate_and_filter_exclude_keywords_in_output_dir,
     annotate_and_filter_self_media_tags_in_output_dir,
     annotate_crop_tags_in_output_dir,
-    detect_crop_targets,
 )
 from scripts.output_overview import load_existing_overview, write_source_summary
+from scripts.semantic_filtering import (
+    apply_semantic_filter_to_output_dir,
+    build_semantic_filter_config,
+)
 
 
 L2_SOURCE_PLATFORM_MAP = {
@@ -312,16 +315,26 @@ def build_l2_command(
     search_type = str(override.get("l2_type", "search")).strip() or "search"
     lt = str(override.get("l2_lt", "qrcode")).strip() or "qrcode"
     headless = str(override.get("l2_headless", "false")).strip() or "false"
-    enable_cdp_mode = ""
-    if "l2_enable_cdp_mode" in override:
-        enable_cdp_mode = str(override.get("l2_enable_cdp_mode", "")).strip()
+    enable_cdp_mode = str(override.get("l2_enable_cdp_mode", "true")).strip() or "true"
     keywords = str(override.get("keywords", args.query)).strip() or args.query
+    max_notes_count = str(override.get("limit", args.limit))
     max_comments_count_singlenotes = str(override.get("l2_max_comments_count_singlenotes", 20))
 
-    cmd = [
-        "uv",
-        "run",
-        "main.py",
+    l2_entry = Path(args.l2_project_path or (ROOT_DIR / "reference" / "workflow-complex" / "scripts" / "MediaCrawler"))
+    if shutil.which("uv") and (l2_entry / "pyproject.toml").exists():
+        cmd = [
+            "uv",
+            "run",
+            "main.py",
+        ]
+    else:
+        # Fall back to the current Python runtime, which lets `conda run -n <env>`
+        # drive L2 when uv is not available in the environment.
+        cmd = [
+            sys.executable,
+            "main.py",
+        ]
+    cmd.extend([
         "--platform",
         platform,
         "--lt",
@@ -332,13 +345,15 @@ def build_l2_command(
         keywords,
         "--headless",
         headless,
+        "--enable_cdp_mode",
+        enable_cdp_mode,
+        "--max_notes_count",
+        max_notes_count,
         "--max_comments_count_singlenotes",
         max_comments_count_singlenotes,
         "--save_data_path",
         str(save_path.resolve()),
-    ]
-    if enable_cdp_mode:
-        cmd.extend(["--enable_cdp_mode", enable_cdp_mode])
+    ])
 
     # Cookie login support (priority: explicit cookie > cookie_file > cookie_env)
     cookie = str(override.get("l2_cookie", "")).strip()
@@ -365,9 +380,6 @@ def build_l2_command(
     extra = override.get("l2_extra_args", [])
     if isinstance(extra, list):
         cmd.extend([str(x) for x in extra])
-    use_xvfb = bool(override.get("l2_use_xvfb", False))
-    if use_xvfb:
-        cmd = ["xvfb-run", "-a"] + cmd
     return cmd, str(save_path.resolve())
 
 
@@ -471,9 +483,6 @@ def build_news_cn_command(
         cmd.extend(["--cookie", cookie])
     elif cookie_file:
         cmd.extend(["--cookie-file", cookie_file])
-    extra = override.get("extra_args", [])
-    if isinstance(extra, list):
-        cmd.extend([str(x) for x in extra])
     if output_root:
         cmd.extend(["--output-root", output_root])
     if output_subdir:
@@ -594,6 +603,7 @@ def build_time_windows(
     start_raw: str,
     end_raw: str,
     window_days: int,
+    recent_first: bool = False,
 ) -> List[Tuple[Optional[date], Optional[date]]]:
     if not start_raw or not end_raw:
         return [(None, None)]
@@ -610,7 +620,14 @@ def build_time_windows(
         cur_end = min(end_day, cur + timedelta(days=step - 1))
         windows.append((cur, cur_end))
         cur = cur_end + timedelta(days=1)
+    if recent_first:
+        windows.reverse()
     return windows
+
+
+def source_uses_l2(source: str, override: Dict[str, Any]) -> bool:
+    route, _platform = resolve_route(source, override)
+    return route == "l2"
 
 
 def render_window_label(start_day: Optional[date], end_day: Optional[date]) -> str:
@@ -807,41 +824,99 @@ def dedup_l2_content_only(save_path: str) -> int:
     if not root.exists():
         print(f"[L2 dedup] output path does not exist, skip: {root}")
         return 0
-    total_records = 0
-    kept_records = 0
-    touched_files = 0
+    content_paths: List[Path] = []
+    comment_paths: List[Path] = []
     for p in root.rglob("*"):
         if not p.is_file():
             continue
         if p.suffix.lower() not in (".json", ".jsonl"):
             continue
-        name = p.name.lower()
-        title_threshold: float | None = None
-        if "content" in name:
-            title_threshold = 0.90
-        elif "comment" in name:
-            title_threshold = None
-        else:
-            continue
-        t, k = dedup_json_records_in_file(p, title_threshold=title_threshold)
-        if t == 0 and k == 0:
-            continue
-        touched_files += 1
-        total_records += t
-        kept_records += k
-    if touched_files > 0:
-        print(f"[L2 dedup] files={touched_files}, content records: {total_records} -> {kept_records}")
-    else:
+        lowered_name = p.name.lower()
+        if "content" in lowered_name:
+            content_paths.append(p)
+        elif "comment" in lowered_name:
+            comment_paths.append(p)
+
+    if not content_paths:
         print("[L2 dedup] no content files to process")
+        return 0
+
+    content_paths.sort()
+    comment_paths.sort()
+
+    seen_content_ids: set[str] = set()
+    seen_content_urls: set[str] = set()
+    seen_text_signatures: set[str] = set()
+    title_pool: List[str] = []
+    text_pool: List[str] = []
+    retained_content_ids: set[str] = set()
+
+    total_records = 0
+    kept_records = 0
+    touched_files = 0
+
+    for path in content_paths:
+        records = load_json_records(path)
+        if not records:
+            continue
+        total_records += len(records)
+        kept: List[Dict[str, Any]] = []
+        for rec in records:
+            if not isinstance(rec, dict):
+                continue
+            if l2_is_near_duplicate(
+                rec,
+                seen_ids=seen_content_ids,
+                seen_urls=seen_content_urls,
+                seen_text_signatures=seen_text_signatures,
+                title_pool=title_pool,
+                text_pool=text_pool,
+            ):
+                continue
+            l2_register_dedup_tokens(
+                rec,
+                seen_ids=seen_content_ids,
+                seen_urls=seen_content_urls,
+                seen_text_signatures=seen_text_signatures,
+                title_pool=title_pool,
+                text_pool=text_pool,
+            )
+            kept.append(rec)
+            content_id = l2_content_id(rec)
+            if content_id:
+                retained_content_ids.add(content_id)
+        write_json_records(path, kept)
+        kept_records += len(kept)
+        touched_files += 1
+
+    comment_touched = 0
+    for path in comment_paths:
+        records = load_json_records(path)
+        if not records:
+            continue
+        kept_comments: List[Dict[str, Any]] = []
+        for rec in records:
+            if not isinstance(rec, dict):
+                continue
+            content_id = l2_content_id(rec) or str(rec.get("note_id", "")).strip()
+            if content_id and content_id in retained_content_ids:
+                kept_comments.append(rec)
+        write_json_records(path, kept_comments)
+        comment_touched += 1
+
+    print(
+        f"[L2 dedup] files={touched_files}, content records: {total_records} -> {kept_records}, "
+        f"comment_files={comment_touched}"
+    )
     return kept_records
 
 
-def count_l2_final_content_records(save_path: str) -> int:
+def count_l2_final_content_records(save_path: str, require_semantic_filter: bool = False) -> int:
     root = Path(save_path)
     if not root.exists():
         return 0
 
-    total = 0
+    content_records: List[Dict[str, Any]] = []
     for p in root.rglob("*"):
         if not p.is_file():
             continue
@@ -849,26 +924,725 @@ def count_l2_final_content_records(save_path: str) -> int:
             continue
         if "content" not in p.name.lower():
             continue
+        content_records.extend(load_json_records(p))
 
-        if p.suffix.lower() == ".jsonl":
-            try:
-                lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
-            except Exception:
-                continue
-            total += sum(1 for line in lines if line.strip())
+    seen_content_ids: set[str] = set()
+    seen_content_urls: set[str] = set()
+    seen_text_signatures: set[str] = set()
+    title_pool: List[str] = []
+    text_pool: List[str] = []
+    total = 0
+    for rec in content_records:
+        if not isinstance(rec, dict):
             continue
+        if require_semantic_filter and not l2_record_passes_semantic_filter(rec):
+            continue
+        if l2_is_near_duplicate(
+            rec,
+            seen_ids=seen_content_ids,
+            seen_urls=seen_content_urls,
+            seen_text_signatures=seen_text_signatures,
+            title_pool=title_pool,
+            text_pool=text_pool,
+        ):
+            continue
+        l2_register_dedup_tokens(
+            rec,
+            seen_ids=seen_content_ids,
+            seen_urls=seen_content_urls,
+            seen_text_signatures=seen_text_signatures,
+            title_pool=title_pool,
+            text_pool=text_pool,
+        )
+        total += 1
+    return total
 
-        if p.suffix.lower() == ".json":
+
+def l2_record_passes_semantic_filter(rec: Dict[str, Any]) -> bool:
+    semantic_filter = rec.get("semanticFilter", {})
+    if not isinstance(semantic_filter, dict) or not semantic_filter:
+        return False
+    return bool(semantic_filter.get("keep", False))
+
+
+L2_NORMALIZED_MARKER = ".l2-normalized-entry"
+
+
+def extract_primary_topic_label(topic: str) -> str:
+    raw = str(topic or "").strip()
+    if not raw:
+        return raw
+    for sep in ("-", "_", " "):
+        if sep in raw:
+            raw = raw.split(sep, 1)[0].strip()
+    return raw
+
+
+def load_json_records(path: Path) -> List[Dict[str, Any]]:
+    if not path.exists() or not path.is_file():
+        return []
+    suffix = path.suffix.lower()
+    records: List[Dict[str, Any]] = []
+    try:
+        raw = path.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return records
+
+    if suffix == ".jsonl":
+        for line in raw.splitlines():
+            item = line.strip()
+            if not item:
+                continue
             try:
-                payload = json.loads(p.read_text(encoding="utf-8"))
+                payload = json.loads(item)
             except Exception:
                 continue
-            if isinstance(payload, list):
-                total += sum(1 for item in payload if isinstance(item, dict))
-            elif isinstance(payload, dict) and payload:
-                total += 1
+            if isinstance(payload, dict):
+                records.append(payload)
+        return records
 
-    return total
+    if suffix == ".json":
+        try:
+            payload = json.loads(raw)
+        except Exception:
+            return records
+        if isinstance(payload, dict):
+            records.append(payload)
+        elif isinstance(payload, list):
+            records.extend(item for item in payload if isinstance(item, dict))
+    return records
+
+
+def l2_content_id(rec: Dict[str, Any]) -> str:
+    for key in ("note_id", "aweme_id", "id", "content_id", "post_id"):
+        value = str(rec.get(key, "")).strip()
+        if value:
+            return value
+    return ""
+
+
+def l2_content_url(rec: Dict[str, Any]) -> str:
+    for key in ("note_url", "url", "detail_url", "post_url", "jump_url", "share_url"):
+        value = str(rec.get(key, "")).strip()
+        if value:
+            return value
+    return ""
+
+
+def l2_content_text(rec: Dict[str, Any]) -> str:
+    for key in ("content", "desc", "text", "note_text", "article_text", "title"):
+        value = str(rec.get(key, "")).strip()
+        if value:
+            return value
+    return ""
+
+
+def l2_content_title(rec: Dict[str, Any]) -> str:
+    for key in ("title", "note_title", "desc", "content", "text"):
+        value = str(rec.get(key, "")).strip()
+        if value:
+            compact = re.sub(r"\s+", " ", value)
+            return compact[:60].strip() or "untitled"
+    content_id = l2_content_id(rec)
+    return content_id or "untitled"
+
+
+def l2_author_name(rec: Dict[str, Any]) -> str:
+    for key in ("nickname", "author", "user_name", "screen_name", "creator_name", "blogger_name"):
+        value = str(rec.get(key, "")).strip()
+        if value:
+            return value
+    return "unknown"
+
+
+def l2_published_date(rec: Dict[str, Any]) -> str:
+    for key in ("create_date_time", "published_at", "publish_time", "create_time", "publishedDate"):
+        value = rec.get(key)
+        if value in (None, ""):
+            continue
+        if isinstance(value, (int, float)):
+            try:
+                return datetime.fromtimestamp(float(value)).date().isoformat()
+            except Exception:
+                continue
+        text = str(value).strip()
+        if not text:
+            continue
+        match = re.match(r"(\d{4}-\d{2}-\d{2})", text)
+        if match:
+            return match.group(1)
+    return ""
+
+
+def l2_crawled_at(rec: Dict[str, Any]) -> str:
+    for key in ("last_modify_ts", "crawl_time", "crawled_at"):
+        value = rec.get(key)
+        if value in (None, ""):
+            continue
+        if isinstance(value, (int, float)):
+            try:
+                ts = float(value)
+                if ts > 10_000_000_000:
+                    ts = ts / 1000.0
+                return datetime.fromtimestamp(ts).isoformat(timespec="seconds")
+            except Exception:
+                continue
+        text = str(value).strip()
+        if text:
+            return text
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def l2_collect_media_urls(rec: Dict[str, Any]) -> List[str]:
+    media_urls: List[str] = []
+
+    def add_media_value(value: Any) -> None:
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return
+
+            # Some L2 sources store multiple media URLs in one comma/newline-separated string,
+            # and some may even serialize a JSON list into a string field.
+            if text.startswith("[") and text.endswith("]"):
+                try:
+                    parsed = json.loads(text)
+                except Exception:
+                    parsed = None
+                if isinstance(parsed, list):
+                    for item in parsed:
+                        add_media_value(item)
+                    return
+
+            parts = [part.strip() for part in re.split(r"[\r\n,]+", text) if part.strip()]
+            if len(parts) > 1:
+                for part in parts:
+                    add_media_value(part)
+                return
+
+            if text not in media_urls:
+                media_urls.append(text)
+            return
+
+        if isinstance(value, list):
+            for item in value:
+                add_media_value(item)
+            return
+
+        if isinstance(value, dict):
+            for nested_key in ("url", "src", "image_url", "video_url"):
+                nested_value = value.get(nested_key)
+                if nested_value:
+                    add_media_value(nested_value)
+
+    candidate_keys = (
+        "images",
+        "image_urls",
+        "image_list",
+        "pics",
+        "pic_urls",
+        "photos",
+        "photo_urls",
+        "video_url",
+        "video_urls",
+        "videos",
+        "media_urls",
+    )
+    for key in candidate_keys:
+        add_media_value(rec.get(key))
+    return media_urls
+
+
+def l2_content_dedup_tokens(rec: Dict[str, Any]) -> Tuple[str, str, str]:
+    content_id = l2_content_id(rec)
+    content_url = l2_content_url(rec)
+    title = normalize_title_for_dedup(l2_content_title(rec))
+    text = normalize_title_for_dedup(l2_content_text(rec))
+    text = text[:160]
+    return content_id.strip(), content_url.strip(), f"{title}|{text}"
+
+
+def l2_is_near_duplicate(
+    rec: Dict[str, Any],
+    seen_ids: set[str],
+    seen_urls: set[str],
+    seen_text_signatures: set[str],
+    title_pool: List[str],
+    text_pool: List[str],
+) -> bool:
+    content_id, content_url, text_signature = l2_content_dedup_tokens(rec)
+    if content_id and content_id in seen_ids:
+        return True
+    if content_url and content_url in seen_urls:
+        return True
+    if text_signature and text_signature in seen_text_signatures:
+        return True
+
+    title_norm = normalize_title_for_dedup(l2_content_title(rec))
+    if title_norm:
+        for old_title in title_pool:
+            if title_similarity(title_norm, old_title) >= 0.94:
+                return True
+
+    text_norm = normalize_title_for_dedup(l2_content_text(rec))
+    if text_norm:
+        text_head = text_norm[:200]
+        for old_text in text_pool:
+            if old_text == text_head:
+                return True
+            if old_text and text_head and title_similarity(text_head, old_text) >= 0.97:
+                return True
+    return False
+
+
+def l2_register_dedup_tokens(
+    rec: Dict[str, Any],
+    seen_ids: set[str],
+    seen_urls: set[str],
+    seen_text_signatures: set[str],
+    title_pool: List[str],
+    text_pool: List[str],
+) -> None:
+    content_id, content_url, text_signature = l2_content_dedup_tokens(rec)
+    if content_id:
+        seen_ids.add(content_id)
+    if content_url:
+        seen_urls.add(content_url)
+    if text_signature:
+        seen_text_signatures.add(text_signature)
+
+    title_norm = normalize_title_for_dedup(l2_content_title(rec))
+    if title_norm:
+        title_pool.append(title_norm)
+
+    text_norm = normalize_title_for_dedup(l2_content_text(rec))
+    if text_norm:
+        text_pool.append(text_norm[:200])
+
+
+def l2_record_quality_score(rec: Dict[str, Any], comments: List[Dict[str, Any]]) -> Tuple[int, int, int, int]:
+    text_len = len(l2_content_text(rec))
+    image_count = len(l2_collect_media_urls(rec))
+    comment_count = len(comments)
+    title_len = len(l2_content_title(rec))
+    return (text_len, image_count, comment_count, title_len)
+
+
+def l2_payload_contains_crop_alias(title: str, full_text: str, topic: str) -> bool:
+    haystack = f"{title}\n{full_text}".lower()
+    topic_text = str(topic or "").strip()
+    aliases = {
+        "玉米": ("玉米", "苞米", "青贮玉米", "水果玉米", "甜玉米", "糯玉米", "黑玉米", "花玉米"),
+    }
+    candidates = aliases.get(topic_text, (topic_text,)) if topic_text else tuple()
+    normalized = tuple(alias.lower() for alias in candidates if alias)
+    return any(alias in haystack for alias in normalized)
+
+
+def l2_payload_has_professional_corn_signal(title: str, full_text: str) -> bool:
+    haystack = f"{title}\n{full_text}".lower()
+    signal_tokens = (
+        "玉米田",
+        "农田",
+        "地块",
+        "田间",
+        "播种",
+        "出苗",
+        "苗情",
+        "长势",
+        "拔节",
+        "抽雄",
+        "吐丝",
+        "灌浆",
+        "成熟",
+        "收获",
+        "青贮",
+        "病虫害",
+        "虫害",
+        "病害",
+        "倒伏",
+        "干旱",
+        "墒情",
+        "灌溉",
+        "施肥",
+        "植保",
+        "穗",
+        "籽粒",
+        "亩产",
+        "产量",
+        "收购",
+        "粮站",
+        "行情",
+        "价格",
+        "现货",
+        "期货",
+        "仓储",
+        "烘干",
+        "深加工",
+        "淀粉",
+        "酒精",
+        "饲料",
+        "采购",
+        "入库",
+        "流通",
+        "贸易",
+    )
+    return any(token in haystack for token in signal_tokens)
+
+
+def l2_payload_is_alias_only_noise(title: str, full_text: str) -> bool:
+    haystack = f"{title}\n{full_text}".lower()
+    reject_patterns = (
+        "玉米症",
+        "笑得都有玉米症",
+        "这个点才收到",
+        "死微博",
+        "没给我题",
+        "上次聊天",
+        "今天聊天",
+        "微博延迟",
+        "哈哈哈",
+        "笑晕",
+        "晚安",
+    )
+    return any(token in haystack for token in reject_patterns)
+
+
+def l2_payload_looks_like_social_noise(title: str, full_text: str) -> bool:
+    haystack = f"{title}\n{full_text}".lower()
+    noise_tokens = (
+        "微博",
+        "消息",
+        "你坤",
+        "笑死",
+        "笑晕",
+        "晚安",
+        "哈哈",
+        "给我买",
+        "我不行了",
+        "大半夜",
+        "这个点才收到",
+        "投诉是啥意思",
+        "题啊啊啊",
+        "聊天",
+    )
+    return any(token in haystack for token in noise_tokens)
+
+
+def should_keep_l2_payload(payload: Dict[str, Any], topic: str) -> bool:
+    topic = extract_primary_topic_label(topic)
+    title = str(payload.get("title", "")).strip()
+    full_content = payload.get("fullContent", {})
+    if not isinstance(full_content, dict):
+        full_content = {}
+    full_text = str(full_content.get("fullText", "")).strip()
+    semantic_filter = payload.get("semanticFilter", {})
+    if not isinstance(semantic_filter, dict):
+        semantic_filter = {}
+    matched_aspects = semantic_filter.get("matchedAspects", [])
+    if not isinstance(matched_aspects, list):
+        matched_aspects = []
+    feature_signals = semantic_filter.get("featureSignals", {})
+    has_semantic_crop_signal = False
+    if isinstance(feature_signals, dict):
+        crop_values = feature_signals.get("crop", [])
+        if isinstance(crop_values, list):
+            has_semantic_crop_signal = any(str(item).strip() for item in crop_values)
+    has_crop_alias = l2_payload_contains_crop_alias(title, full_text, topic)
+    has_crop_label = any("玉米" in str(item) for item in matched_aspects) or has_semantic_crop_signal
+    has_professional_signal = l2_payload_has_professional_corn_signal(title, full_text)
+
+    if semantic_filter and not bool(semantic_filter.get("keep", True)):
+        return False
+
+    if l2_payload_is_alias_only_noise(title, full_text):
+        return False
+
+    if l2_payload_looks_like_social_noise(title, full_text):
+        return False
+
+    if not (has_crop_alias or has_crop_label):
+        return False
+
+    if not has_professional_signal and not has_semantic_crop_signal:
+        return False
+
+    if len(f"{title} {full_text}".strip()) < 20:
+        return False
+
+    return True
+
+
+def build_l2_article_payload(
+    topic: str,
+    source: str,
+    platform: str,
+    content_rec: Dict[str, Any],
+    comments: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    full_text = l2_content_text(content_rec)
+    media_urls = l2_collect_media_urls(content_rec)
+    payload: Dict[str, Any] = {
+        "id": l2_content_id(content_rec) or dedup_key_from_record(content_rec),
+        "title": l2_content_title(content_rec),
+        "topic": topic,
+        "url": l2_content_url(content_rec),
+        "source": source,
+        "publishedDate": l2_published_date(content_rec),
+        "crawledAt": l2_crawled_at(content_rec),
+        "fetchMode": f"self_media_{platform}",
+        "snippet": full_text[:220],
+        "fullContent": {
+            "fullText": full_text,
+            "images": media_urls,
+            "author": l2_author_name(content_rec),
+            "publishedAt": l2_published_date(content_rec),
+            "comments": comments,
+        },
+        "comments": comments,
+        "rawContent": content_rec,
+    }
+    semantic_filter = content_rec.get("semanticFilter", {})
+    if isinstance(semantic_filter, dict) and semantic_filter:
+        payload["semanticFilter"] = semantic_filter
+    return payload
+
+
+def build_l2_article_markdown(payload: Dict[str, Any]) -> str:
+    full_content = payload.get("fullContent", {})
+    if not isinstance(full_content, dict):
+        full_content = {}
+    comments = full_content.get("comments", [])
+    if not isinstance(comments, list):
+        comments = []
+    images = full_content.get("images", [])
+    if not isinstance(images, list):
+        images = []
+
+    lines = [
+        f"# {payload.get('title', 'untitled')}",
+        "",
+        f"- 来源: {payload.get('url', '')}",
+        f"- 来源域名: {payload.get('source', '')}",
+        f"- 发布时间: {payload.get('publishedDate', '')}",
+        f"- 抓取时间: {payload.get('crawledAt', '')}",
+        f"- 抓取模式: {payload.get('fetchMode', '')}",
+        f"- 作者: {full_content.get('author', 'unknown')}",
+        f"- 评论数: {len(comments)}",
+        "",
+        "## 正文",
+        "",
+        str(full_content.get("fullText", "")),
+        "",
+        f"## 配图 ({len(images)})",
+        "",
+    ]
+    lines.extend([f"{idx + 1}. {img}" for idx, img in enumerate(images)])
+    lines.extend(["", f"## 评论 ({len(comments)})", ""])
+    for idx, comment in enumerate(comments, start=1):
+        if not isinstance(comment, dict):
+            continue
+        commenter = (
+            str(comment.get("nickname", "")).strip()
+            or str(comment.get("author", "")).strip()
+            or str(comment.get("user_name", "")).strip()
+            or "unknown"
+        )
+        created_at = str(comment.get("create_date_time", "")).strip() or str(comment.get("create_time", "")).strip()
+        content = str(comment.get("content", "")).strip() or str(comment.get("text", "")).strip()
+        lines.append(f"{idx}. {commenter} | {created_at}")
+        if content:
+            lines.append(content)
+        lines.append("")
+    return "\n".join(lines)
+
+
+def build_l2_article_markdown_v2(payload: Dict[str, Any]) -> str:
+    full_content = payload.get("fullContent", {})
+    if not isinstance(full_content, dict):
+        full_content = {}
+    semantic_filter = payload.get("semanticFilter", {})
+    if not isinstance(semantic_filter, dict):
+        semantic_filter = {}
+    comments = full_content.get("comments", [])
+    if not isinstance(comments, list):
+        comments = []
+    images = full_content.get("images", [])
+    if not isinstance(images, list):
+        images = []
+
+    lines = [
+        f"# {payload.get('title', 'untitled')}",
+        "",
+        f"- 来源: {payload.get('url', '')}",
+        f"- 来源域名: {payload.get('source', '')}",
+        f"- 发布时间: {payload.get('publishedDate', '')}",
+        f"- 抓取时间: {payload.get('crawledAt', '')}",
+        f"- 抓取模式: {payload.get('fetchMode', '')}",
+        f"- 作者: {full_content.get('author', 'unknown')}",
+        f"- 评论数: {len(comments)}",
+    ]
+
+    if semantic_filter:
+        matched_aspects = semantic_filter.get("matchedAspects", [])
+        if not isinstance(matched_aspects, list):
+            matched_aspects = []
+        lines.extend(
+            [
+                f"- 语义筛选保留: {semantic_filter.get('keep', '')}",
+                f"- 语义筛分数: {semantic_filter.get('score', '')}",
+                f"- 语义筛标签: {', '.join(str(item).strip() for item in matched_aspects if str(item).strip())}",
+                f"- 语义筛原因: {semantic_filter.get('reason', '')}",
+            ]
+        )
+
+    lines.extend(["", "## 正文", "", str(full_content.get("fullText", "")), "", f"## 配图 ({len(images)})", ""])
+
+    feature_signals = semantic_filter.get("featureSignals", {})
+    if isinstance(feature_signals, dict) and feature_signals:
+        lines.extend(["## 特征标签", ""])
+        for key, value in feature_signals.items():
+            if isinstance(value, list):
+                rendered = ", ".join(str(item).strip() for item in value if str(item).strip())
+            else:
+                rendered = str(value).strip()
+            if rendered:
+                lines.append(f"- {key}: {rendered}")
+        lines.append("")
+
+    lines.extend([f"{idx + 1}. {img}" for idx, img in enumerate(images)])
+    lines.extend(["", f"## 评论 ({len(comments)})", ""])
+    for idx, comment in enumerate(comments, start=1):
+        if not isinstance(comment, dict):
+            continue
+        commenter = (
+            str(comment.get("nickname", "")).strip()
+            or str(comment.get("author", "")).strip()
+            or str(comment.get("user_name", "")).strip()
+            or "unknown"
+        )
+        created_at = str(comment.get("create_date_time", "")).strip() or str(comment.get("create_time", "")).strip()
+        content = str(comment.get("content", "")).strip() or str(comment.get("text", "")).strip()
+        lines.append(f"{idx}. {commenter} | {created_at}")
+        if content:
+            lines.append(content)
+        lines.append("")
+    return "\n".join(lines)
+
+
+def normalize_l2_output_to_article_dirs(
+    save_path: str,
+    topic: str,
+    source: str,
+    platform: str,
+    require_semantic_filter: bool = False,
+) -> int:
+    root = Path(save_path)
+    if not root.exists():
+        return 0
+
+    for child in root.iterdir():
+        if child.is_dir() and (
+            (child / L2_NORMALIZED_MARKER).exists()
+            or (child / "article.json").exists()
+            or (child / "article.md").exists()
+        ):
+            shutil.rmtree(child, ignore_errors=True)
+
+    content_records: List[Dict[str, Any]] = []
+    comments_by_content_id: Dict[str, List[Dict[str, Any]]] = {}
+
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        if path.suffix.lower() not in (".json", ".jsonl"):
+            continue
+        lowered_name = path.name.lower()
+        records = load_json_records(path)
+        if "content" in lowered_name:
+            content_records.extend(records)
+        elif "comment" in lowered_name:
+            for rec in records:
+                content_id = l2_content_id(rec)
+                if not content_id:
+                    note_id = str(rec.get("note_id", "")).strip()
+                    content_id = note_id
+                if not content_id:
+                    continue
+                comments_by_content_id.setdefault(content_id, []).append(rec)
+
+    written = 0
+    used_dir_names: set[str] = set()
+    seen_content_ids: set[str] = set()
+    seen_content_urls: set[str] = set()
+    seen_text_signatures: set[str] = set()
+    title_pool: List[str] = []
+    text_pool: List[str] = []
+    candidate_records: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
+
+    for rec in content_records:
+        if require_semantic_filter and not l2_record_passes_semantic_filter(rec):
+            continue
+        content_id = l2_content_id(rec)
+        comments = comments_by_content_id.get(content_id, []) if content_id else []
+        if l2_is_near_duplicate(
+            rec,
+            seen_ids=seen_content_ids,
+            seen_urls=seen_content_urls,
+            seen_text_signatures=seen_text_signatures,
+            title_pool=title_pool,
+            text_pool=text_pool,
+        ):
+            continue
+        l2_register_dedup_tokens(
+            rec,
+            seen_ids=seen_content_ids,
+            seen_urls=seen_content_urls,
+            seen_text_signatures=seen_text_signatures,
+            title_pool=title_pool,
+            text_pool=text_pool,
+        )
+        candidate_records.append((rec, comments))
+
+    candidate_records.sort(
+        key=lambda item: l2_record_quality_score(item[0], item[1]),
+        reverse=True,
+    )
+
+    for rec, comments in candidate_records:
+        content_id = l2_content_id(rec) or dedup_key_from_record(rec)
+
+        payload = build_l2_article_payload(topic=topic, source=source, platform=platform, content_rec=rec, comments=comments)
+
+        base_name = sanitize_path_part(str(payload.get("title", "")).strip()) or sanitize_path_part(content_id)
+        folder_name = base_name
+        if folder_name in used_dir_names:
+            suffix = sanitize_path_part(content_id)[-12:] or str(len(used_dir_names) + 1)
+            folder_name = f"{base_name}_{suffix}"
+        seq = 2
+        while folder_name in used_dir_names:
+            folder_name = f"{base_name}_{seq}"
+            seq += 1
+        used_dir_names.add(folder_name)
+
+        article_dir = root / folder_name
+        article_dir.mkdir(parents=True, exist_ok=True)
+        (article_dir / L2_NORMALIZED_MARKER).write_text("generated\n", encoding="utf-8")
+        (article_dir / "article.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        (article_dir / "article.md").write_text(build_l2_article_markdown_v2(payload), encoding="utf-8")
+        (article_dir / "comments.json").write_text(json.dumps(comments, ensure_ascii=False, indent=2), encoding="utf-8")
+        images = payload.get("fullContent", {}).get("images", []) if isinstance(payload.get("fullContent"), dict) else []
+        (article_dir / "images.txt").write_text(
+            "\n".join(item for item in images if isinstance(item, str)),
+            encoding="utf-8",
+        )
+        written += 1
+
+    if written > 0:
+        print(f"[L2 sync] article dirs refreshed: {written}")
+    else:
+        print("[L2 sync] no content records converted")
+    return written
 
 
 def apply_crop_tags_to_l2_output(save_path: str, query: str, topic: str) -> None:
@@ -877,20 +1651,6 @@ def apply_crop_tags_to_l2_output(save_path: str, query: str, topic: str) -> None
         print(f"[L2 crop tags] files={files}, records={records}, updated={tagged}")
     else:
         print("[L2 crop tags] no json/jsonl files to process")
-
-
-def apply_crop_relevance_filter_to_l2_output(save_path: str, crop_targets: List[str]) -> None:
-    files, records, tagged, kept = annotate_and_filter_crop_relevance_in_output_dir(
-        save_path,
-        crop_targets=crop_targets,
-    )
-    if files > 0:
-        print(
-            f"[L2 crop relevance] files={files}, records={records}, "
-            f"tagged={tagged}, kept={kept}, targets={','.join(crop_targets)}"
-        )
-    else:
-        print("[L2 crop relevance] no json/jsonl files to process")
 
 
 def apply_self_media_tag_filter_to_l2_output(
@@ -933,6 +1693,30 @@ def apply_exclude_keyword_filter_to_l2_output(
         print("[L2 exclude keywords] no json/jsonl files to process")
 
 
+def apply_semantic_filter_to_l2_output(
+    save_path: str,
+    topic: str,
+    query: str,
+    source: str,
+    semantic_cfg: Dict[str, Any],
+) -> None:
+    files, records, kept, errors = apply_semantic_filter_to_output_dir(
+        save_path,
+        topic=topic,
+        query=query,
+        source=source,
+        cfg=semantic_cfg,
+    )
+    if files > 0:
+        print(
+            f"[L2 semantic filter] files={files}, records={records}, "
+            f"kept={kept}, errors={errors}, method={semantic_cfg.get('method', '')}, "
+            f"model={semantic_cfg.get('model', '')}, rerank_model={semantic_cfg.get('rerankModel', '')}"
+        )
+    else:
+        print("[L2 semantic filter] no content/comment files to process")
+
+
 def run_and_echo(cmd: List[str], cwd: Optional[str]) -> Tuple[int, str]:
     res = subprocess.run(
         cmd,
@@ -960,6 +1744,21 @@ def parse_l1_success_count(output: str) -> int:
             return int(m.group(1))
     return 0
 
+
+def is_l2_empty_window_output(output: str) -> bool:
+    text = (output or "").strip()
+    if not text:
+        return False
+    markers = (
+        "这里还没有内容",
+        "cards': []",
+        '"cards": []',
+        "no content",
+        "empty cards",
+    )
+    lowered = text.lower()
+    return any(marker in text for marker in markers) or any(marker in lowered for marker in ("no content", "empty cards"))
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Multi-source crawler router with source classification")
     parser.add_argument("--params-file", default="", help="JSON file for run parameters")
@@ -985,6 +1784,9 @@ def main() -> int:
     parser.add_argument("--window-start-date", default="", help="time-window start date (YYYY-MM-DD)")
     parser.add_argument("--window-end-date", default="", help="time-window end date (YYYY-MM-DD)")
     parser.add_argument("--window-size-days", type=int, default=1, help="window size in days")
+    parser.add_argument("--window-recent-first", action="store_true", help="process time windows from recent to older")
+    parser.add_argument("--window-auto-backfill", action="store_true", help="if no window dates are given, build windows from today backward")
+    parser.add_argument("--window-lookback-days", type=int, default=30, help="days to look back when --window-auto-backfill is enabled")
     parser.add_argument("--source-config", default="", help="source-level override config JSON")
     parser.add_argument("--l2-project-path", default="", help="L2 MediaCrawler project path (default: local workflow-complex/scripts/MediaCrawler)")
     parser.add_argument("--max-attempts-per-source", type=int, default=10, help="hard cap attempts per source (default: 10, 0 = no cap)")
@@ -1020,8 +1822,41 @@ def main() -> int:
         (Path(__file__).resolve().parents[1] / "reference" / "workflow-complex" / "scripts" / "MediaCrawler").resolve()
     )
     l2_project_path = args.l2_project_path or os.environ.get("PROJECT_PATH", "") or default_l2_project
+    semantic_filter_cfg = build_semantic_filter_config(ROOT_DIR, l2_project_path=l2_project_path)
+    if semantic_filter_cfg.get("rawEnabled") and not semantic_filter_cfg.get("enabled"):
+        print(
+            "[semantic filter] configured but incomplete; "
+            "need SEMANTIC_FILTER_BASE_URL/CHAT_URL and SEMANTIC_FILTER_MODEL"
+        )
+    elif semantic_filter_cfg.get("enabled"):
+        print(
+            f"[semantic filter] enabled: model={semantic_filter_cfg.get('model', '')}, "
+            f"url={semantic_filter_cfg.get('chatUrl', '')}"
+        )
     out_root = Path(args.output_root) if args.output_root else default_output_root()
-    windows = build_time_windows(args.window_start_date, args.window_end_date, args.window_size_days)
+    window_start_raw = args.window_start_date
+    window_end_raw = args.window_end_date
+    auto_backfill_enabled = bool(args.window_auto_backfill)
+    if not window_start_raw and not window_end_raw:
+        has_l2_source = any(source_uses_l2(source, cfg.get(source, {}) if isinstance(cfg, dict) else {}) for source in sources)
+        if has_l2_source:
+            auto_backfill_enabled = True
+    if auto_backfill_enabled and not window_start_raw and not window_end_raw:
+        auto_end = datetime.now().date()
+        lookback_days = max(1, int(args.window_lookback_days))
+        auto_start = auto_end - timedelta(days=lookback_days - 1)
+        window_start_raw = auto_start.isoformat()
+        window_end_raw = auto_end.isoformat()
+        print(
+            f"[time windows] auto backfill enabled: start={window_start_raw}, "
+            f"end={window_end_raw}, recent_first={args.window_recent_first or True}"
+        )
+    windows = build_time_windows(
+        window_start_raw,
+        window_end_raw,
+        args.window_size_days,
+        recent_first=(args.window_recent_first or auto_backfill_enabled),
+    )
 
     total = len(sources)
     success = 0
@@ -1208,6 +2043,8 @@ def main() -> int:
                     base_l1_limit = max(base_l1_limit, 1000)
                     base_l1_fetch_rounds = max(base_l1_fetch_rounds, 80)
 
+                single_pass_l2_window = route == "l2" and window_start is not None and window_end is not None
+
                 while not source_done:
                     attempt += 1
                     source_result["attempts"] = attempt
@@ -1268,6 +2105,9 @@ def main() -> int:
                         print("cwd:", cwd)
 
                     if args.dry_run:
+                        source_result["status"] = "dry_run"
+                        source_result["message"] = f"dry run only, window={window_label}"
+                        source_result["exitCode"] = 0
                         source_done = True
                         continue
 
@@ -1279,13 +2119,6 @@ def main() -> int:
                         if route == "l2":
                             dedup_l2_content_only(l2_save_path)
                             apply_crop_tags_to_l2_output(l2_save_path, query=window_query, topic=args.topic)
-                            crop_targets = detect_crop_targets(query=window_query, topic=args.topic)
-                            require_crop_relevance = bool(override.get("self_media_require_crop_relevance", True))
-                            if require_crop_relevance and crop_targets:
-                                apply_crop_relevance_filter_to_l2_output(
-                                    l2_save_path,
-                                    crop_targets=crop_targets,
-                                )
                             raw_exclude_keywords = override.get("self_media_exclude_keywords", [])
                             exclude_keywords = [str(item).strip() for item in raw_exclude_keywords if str(item).strip()] if isinstance(raw_exclude_keywords, list) else []
                             if exclude_keywords:
@@ -1303,7 +2136,25 @@ def main() -> int:
                                     match_mode=str(override.get("self_media_tag_match_mode", "any")).strip().lower() or "any",
                                     keep_unmatched=bool(override.get("self_media_keep_unmatched", False)),
                                 )
-                            achieved = count_l2_final_content_records(l2_save_path)
+                            if semantic_filter_cfg.get("enabled"):
+                                apply_semantic_filter_to_l2_output(
+                                    l2_save_path,
+                                    topic=args.topic,
+                                    query=window_query,
+                                    source=source,
+                                    semantic_cfg=semantic_filter_cfg,
+                                )
+                            normalize_l2_output_to_article_dirs(
+                                l2_save_path,
+                                topic=args.topic,
+                                source=source,
+                                platform=platform,
+                                require_semantic_filter=bool(semantic_filter_cfg.get("enabled")),
+                            )
+                            achieved = count_l2_final_content_records(
+                                l2_save_path,
+                                require_semantic_filter=bool(semantic_filter_cfg.get("enabled")),
+                            )
                         else:
                             overview_records, _, _, _, _ = load_existing_overview(
                                 args.topic,
@@ -1348,6 +2199,19 @@ def main() -> int:
                                 f"[{idx}/{total}] stop window={window_label}: "
                                 f"exhausted available pages/content before reaching limit, "
                                 f"achieved={achieved}, required={required}"
+                            )
+                            continue
+
+                        if single_pass_l2_window:
+                            source_done = True
+                            source_result["status"] = "partial"
+                            source_result["message"] = (
+                                f"window scanned once: {window_label}, achieved={achieved}/{required}"
+                            )
+                            source_result["exitCode"] = 0
+                            print(
+                                f"[{idx}/{total}] advance to next window={window_label}: "
+                                f"single-pass L2 window mode, achieved={achieved}, required={required}"
                             )
                             continue
 
@@ -1396,6 +2260,27 @@ def main() -> int:
                                 f"not yet at limit, achieved={achieved}, required={required}"
                             )
                     else:
+                        if route == "l2" and is_l2_empty_window_output(combined_output):
+                            source_output_root = str((out_root / sanitize_path_part(args.topic)).resolve())
+                            source_output_subdir = str(Path(category) / sanitize_path_part(source))
+                            achieved = count_l2_final_content_records(
+                                l2_save_path,
+                                require_semantic_filter=bool(semantic_filter_cfg.get("enabled")),
+                            )
+                            summary_path = write_source_summary(
+                                args.topic,
+                                output_root=source_output_root,
+                                output_subdir=source_output_subdir,
+                                article_count=achieved,
+                            )
+                            source_result["achieved"] = achieved
+                            source_result["summaryPath"] = str(summary_path)
+                            source_result["status"] = "partial"
+                            source_result["message"] = f"empty window: {window_label}, achieved={achieved}"
+                            source_result["exitCode"] = 0
+                            print(f"[{idx}/{total}] empty window={window_label}: no content, continue to older window")
+                            source_done = True
+                            continue
                         print(f"[{idx}/{total}] run failed: source={source}, exit={code}")
                         source_result["status"] = "failed"
                         source_result["message"] = f"run failed, exit={code}"
@@ -1417,13 +2302,30 @@ def main() -> int:
 
                 if not source_success:
                     break
+                if int(source_result.get("achieved", 0)) >= required:
+                    print(
+                        f"[{idx}/{total}] stop source={source}: "
+                        f"target reached after window {window_label}, achieved={source_result['achieved']}, required={required}"
+                    )
+                    break
 
             if source_success:
-                success += 1
-                if source_result["status"] == "pending":
+                final_achieved = int(source_result.get("achieved", 0))
+                if final_achieved >= required:
                     source_result["status"] = "succeeded"
-                    source_result["message"] = f"finished with achieved={source_result['achieved']}"
+                    source_result["message"] = f"reached limit after window scan: {final_achieved}/{required}"
                     source_result["exitCode"] = 0
+                elif source_result["status"] == "pending":
+                    if final_achieved >= required:
+                        source_result["status"] = "succeeded"
+                        source_result["message"] = f"reached limit after all windows: {final_achieved}/{required}"
+                    else:
+                        source_result["status"] = "partial"
+                        source_result["message"] = (
+                            f"exhausted all windows without reaching limit: {final_achieved}/{required}"
+                        )
+                    source_result["exitCode"] = 0
+                success += 1
             else:
                 source_result["status"] = "failed"
                 if not source_result["message"]:
@@ -1457,3 +2359,6 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+

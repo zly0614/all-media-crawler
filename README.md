@@ -157,6 +157,75 @@ conda run -n test python scripts/run_by_source.py --query 人工智能 --topic �
 
 推荐优先通过这个脚本调度，而不是分别进入 L1/L2 目录手工执行。
 
+## 舆情爬取整体数据流
+
+先回答一个容易混淆的问题：
+
+- 不是“所有来源先全部爬完，最后再统一筛选一次”。
+- 当前实际流程是“按来源、按时间窗依次执行”；其中 `self_media / L2` 会在每一轮抓取成功后，立刻对该来源输出目录做去重和过滤，然后再标准化落盘。
+- `public_sites / people / news_cn / sohu / paper_people / farmer` 这类 L1/专用入口，目前主要是抓取后直接汇总和落盘，还没有接入与 `self_media` 完全相同的这一整套语义筛选链。
+
+可以把主流程理解成下面这张图：
+
+```mermaid
+flowchart TD
+    A[输入参数<br/>query topic sources 时间窗 source-config] --> B[run_by_source.py 统一调度]
+    B --> C{按 source 路由}
+
+    C -->|people| D1[people_crawler.py]
+    C -->|paper_people| D2[paper_people_crawler.py]
+    C -->|news_cn / sohu / farmer| D3[专用站点脚本]
+    C -->|public_sites L1| D4[site_search_crawler.py]
+    C -->|self_media L2| D5[MediaCrawler main.py]
+
+    D1 --> E1[来源目录原始结果/概览写入]
+    D2 --> E1
+    D3 --> E1
+    D4 --> E1
+
+    D5 --> F1[content 去重]
+    F1 --> F2[crop_tags 标注]
+    F2 --> F3[可选排除词过滤]
+    F3 --> F4[可选 self_media tags 过滤]
+    F4 --> F5[可选 semantic filter 语义过滤]
+    F5 --> F6[标准化为 article 目录结构]
+
+    E1 --> G[write_source_summary]
+    F6 --> G
+    G --> H[topic-summary.json]
+```
+
+### 分步说明
+
+1. 入口层
+   `scripts/run_by_source.py` 负责读取 `--query`、`--topic`、`--sources`、时间窗参数、`source-config` 和 `params-file`，并把每个来源路由到对应抓取脚本。
+
+2. 抓取层
+   不同来源走不同入口：
+   - `people.com.cn` 走 `scripts/people_crawler.py`
+   - `paper.people.com.cn` 走 `scripts/paper_people_crawler.py`
+   - `news.cn`、`sohu.com`、`farmer.com.cn` 走各自专用脚本
+   - 普通公开站点走 `reference/workflow-simple/scripts/site_search_crawler.py`
+   - 微博、知乎、小红书、抖音等平台型来源走 `reference/workflow-complex/scripts/MediaCrawler/main.py`
+
+3. L2 后处理层
+   `self_media` 不是抓完所有来源再统一筛，而是在单个来源单次运行成功后，按下面顺序立即处理：
+   - `dedup_l2_content_only`：先对 content 去重
+   - `apply_crop_tags_to_l2_output`：打农业相关标签
+   - `apply_exclude_keyword_filter_to_l2_output`：按排除词过滤
+   - `apply_self_media_tag_filter_to_l2_output`：按自媒体标签过滤
+   - `apply_semantic_filter_to_l2_output`：调用语义模型做最终相关性筛选
+   - `normalize_l2_output_to_article_dirs`：把保留下来的内容整理成 `article.json`、`article.md`、`comments.json`
+
+4. 汇总层
+   每个来源处理结束后都会写 `summary.json`，整个主题跑完后再写 `topic-summary.json`。所以汇总是“来源级实时更新 + 主题级最终汇总”，不是最后一步才统一生成全部结果。
+
+### 和你这次问题直接相关的结论
+
+- 你看到的微博垃圾内容之所以会出现在输出里，说明它已经通过了 `self_media/L2` 的抓取阶段，并且在该来源当轮的过滤链里没有被挡住。
+- 它不是因为“先统一爬完、最后还没来得及筛”才出现的。
+- 也就是说，问题重点不在调度顺序，而在 `L2` 后处理里的过滤规则太松，尤其是语义筛选 prompt 和阈值设置。
+
 ## 目录结构
 
 - `README.md`
@@ -393,6 +462,44 @@ output/
 | 自媒体内容源 | 快手 | `kuaishou` | `self_media` | 通过 MediaCrawler 平台适配抓取 |
 | 自媒体内容源 | B 站 | `bilibili.com` / `bilibili` | `self_media` | 通过 MediaCrawler 平台适配抓取 |
 | 自媒体内容源 | 百度贴吧 | `tieba` | `self_media` | 通过 MediaCrawler 平台适配抓取 |
+
+## 外站来源（中英文分组）
+
+以下“外网信息源”当前只按你给出的站点接入，且明确排除了 `reuters.com`。
+
+### 英文外站
+
+建议配置文件：
+
+- `config/source-config.external.en.json`
+
+已加入域名：
+
+- `brownfieldagnews.com`
+- `agriculture.com`
+- `timesofindia.indiatimes.com`
+
+### 中文外媒
+
+建议配置文件：
+
+- `config/source-config.external.zh.json`
+
+当前为空：
+
+- 暂未接入中文外媒域名
+
+### 合并配置
+
+如果你想直接一次性使用全部外站来源，可使用：
+
+- `config/source-config.external.json`
+
+说明：
+
+- 当前外站默认分类为 `external_sites`
+- `config/source-config.external.zh.json` 仅保留为后续扩展占位
+- `reuters.com` 与 `www.reuters.com` 仍保持排除，不放入支持列表
 
 ### 需要后续接入
 

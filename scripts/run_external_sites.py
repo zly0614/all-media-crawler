@@ -2,10 +2,15 @@
 # -*- coding: utf-8 -*-
 
 """
-External/English website crawler entry.
+External website crawler entry.
 
 This wrapper keeps the user-facing topic in Chinese when needed, but sends an
 English query to external L1 site-search crawlers.
+
+Config files:
+- config/source-config.external.json: combined foreign sources
+- config/source-config.external.en.json: English foreign sources
+- config/source-config.external.zh.json: reserved for future Chinese-language foreign sources
 """
 
 from __future__ import annotations
@@ -134,7 +139,11 @@ def main() -> int:
         default="brownfieldagnews.com",
         help="comma-separated external source domains, e.g. brownfieldagnews.com,agriculture.com,timesofindia.indiatimes.com",
     )
-    parser.add_argument("--source-config", default="", help="external source config JSON")
+    parser.add_argument(
+        "--source-config",
+        default="",
+        help="external source config JSON (default: config/source-config.external.json; English-only: .external.en.json)",
+    )
     parser.add_argument("--output-root", default="output", help="unified output root")
     parser.add_argument("--limit", type=int, default=10, help="target records per source")
     parser.add_argument("--required-per-source", type=int, default=0, help="minimum accepted records per source")

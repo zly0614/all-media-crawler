@@ -8,7 +8,7 @@
     "l2_enable_cdp_mode": "false",
     "limit": 20,
     "l2_max_comments_count_singlenotes": 5,
-    "self_media_tags": ["农作物"],
+    "self_media_tags": ["玉米"],
     "self_media_tag_match_mode": "any",
     "self_media_keep_unmatched": false
   }

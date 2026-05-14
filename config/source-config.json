@@ -86,6 +86,8 @@
     "category": "self_media",
     "platform": "dy",
     "l2_lt": "cookie",
+    "l2_headless": "true",
+    "l2_enable_cdp_mode": "false",
     "limit": 200
   },
   "douyin": {
@@ -93,6 +95,8 @@
     "category": "self_media",
     "platform": "dy",
     "l2_lt": "cookie",
+    "l2_headless": "true",
+    "l2_enable_cdp_mode": "false",
     "limit": 200
   },
   "xiaohongshu.com": {
