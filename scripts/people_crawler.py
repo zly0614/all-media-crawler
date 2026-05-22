@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
-from urllib.parse import urlencode, urljoin
+from urllib.parse import quote, urlencode, urljoin
 
 import requests
 from bs4 import BeautifulSoup
@@ -37,7 +37,7 @@ USER_AGENTS = [
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
 ]
 
-PEOPLE_SEARCH_API = "https://api-app.people.cn/api/v2/articles/searchArticle"
+PEOPLE_SEARCH_API = "http://search.people.cn/search-platform/front/search"
 PEOPLE_DETAIL_API = "https://api-app.people.cn/api/v2/articles/detail/{article_id}"
 DEFAULT_SEARCH_PAGE_SIZE = 10
 
@@ -173,29 +173,46 @@ def discover_people_search_articles(
     page: int,
     page_size: int = DEFAULT_SEARCH_PAGE_SIZE,
 ) -> Tuple[List[Dict[str, object]], int, int]:
-    data = fetch_json(
-        session,
-        PEOPLE_SEARCH_API,
-        timeout,
-        params={"keyWord": query, "pageToken": page, "pageSize": page_size},
-    )
-    items = data.get("item") or []
+    headers = {
+        "User-Agent": random.choice(USER_AGENTS),
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json;charset=UTF-8",
+        "Origin": "http://search.people.cn",
+        "Referer": f"http://search.people.cn/s/?keyword={quote(query)}&st=0",
+    }
+    payload = {
+        "key": query,
+        "page": page,
+        "limit": page_size,
+        "hasTitle": True,
+        "hasContent": True,
+        "isFuzzy": False,
+        "type": 7,
+        "domain": "cpc.people.com.cn",
+        "sortType": 2,
+        "startTime": 0,
+        "endTime": 0,
+    }
+    response = session.post(PEOPLE_SEARCH_API, headers=headers, json=payload, timeout=timeout)
+    response.raise_for_status()
+    response.encoding = "utf-8"
+    data = response.json().get("data") or {}
+    items = data.get("records") or []
     if not isinstance(items, list):
         items = []
-    page_info = data.get("page") or {}
     try:
-        total_count = int(page_info.get("count") or 0)
+        total_count = int(data.get("total") or 0)
     except Exception:
         total_count = 0
     try:
-        total_pages = int(page_info.get("last") or 0)
+        total_pages = int(data.get("pages") or 0)
     except Exception:
         total_pages = 0
     return items, total_pages, total_count
 
 
 def people_search_item_url(item: Dict[str, object]) -> str:
-    for key in ["shareUrl", "externalUrl", "internalUrl"]:
+    for key in ["url", "originUrl", "shareUrl", "externalUrl", "internalUrl"]:
         value = clean_text(str(item.get(key) or ""))
         if value.startswith("http"):
             return value
@@ -207,7 +224,7 @@ def people_search_item_url(item: Dict[str, object]) -> str:
 
 def people_search_item_title(item: Dict[str, object]) -> str:
     for key in ["title", "listTitle", "subTitle"]:
-        value = BeautifulSoup(str(item.get(key) or ""), "html.parser").get_text(" ", strip=True)
+        value = BeautifulSoup(str(item.get(key) or ""), "html.parser").get_text("", strip=True)
         value = clean_text(value)
         if value:
             return value
@@ -275,6 +292,56 @@ def extract_people_detail_content(detail: Dict[str, object], fallback_url: str) 
         "published_date": published_date,
         "full_text": body_text,
         "images": extract_images(soup, fallback_url),
+        "author": author or "unknown",
+        "source_name": source_name or "人民网",
+    }
+
+
+def extract_people_search_record_content(record: Dict[str, object], fallback_url: str) -> Optional[Dict[str, object]]:
+    title = people_search_item_title(record)
+    if not title or is_video_or_live_title(title):
+        return None
+
+    content_html = str(record.get("contentOriginal") or "")
+    if not content_html:
+        return None
+
+    soup = BeautifulSoup(content_html, "html.parser")
+    for bad in soup(["script", "style", "noscript", "iframe"]):
+        bad.extract()
+
+    paragraphs = []
+    for p in soup.find_all("p"):
+        text = clean_text(p.get_text(" ", strip=True))
+        if text:
+            paragraphs.append(text)
+    body_text = "\n".join(paragraphs).strip()
+    if len(body_text) < 60:
+        body_text = clean_text(soup.get_text(" ", strip=True))
+    if len(body_text) < 60:
+        return None
+
+    published_raw = record.get("displayTime") or record.get("inputTime") or ""
+    published_date = clean_text(str(published_raw))
+    if published_date.isdigit():
+        try:
+            published_date = datetime.fromtimestamp(int(published_date) / 1000).strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            pass
+    if not published_date:
+        published_date = datetime.now().strftime("%Y-%m-%d")
+
+    author = clean_text(str(record.get("author") or "unknown"))
+    source_name = clean_text(str(record.get("originName") or record.get("belongsName") or "人民网"))
+    images = extract_images(soup, fallback_url)
+    image_url = clean_text(str(record.get("imageUrl") or ""))
+    if image_url and image_url not in images:
+        images.insert(0, image_url)
+    return {
+        "title": title,
+        "published_date": published_date,
+        "full_text": body_text,
+        "images": images,
         "author": author or "unknown",
         "source_name": source_name or "人民网",
     }
@@ -389,6 +456,7 @@ def run(args: argparse.Namespace) -> int:
     articles: List[Article] = []
     crawl_attempt = 0
     actual_page_size = DEFAULT_SEARCH_PAGE_SIZE
+    stagnant_pages = 0
 
     if existing_count:
         print(f"检测到本地已有文章: {existing_count}，将按总览增量模式继续抓取。")
@@ -414,15 +482,14 @@ def run(args: argparse.Namespace) -> int:
         new_items = []
         for item in search_items:
             url = people_search_item_url(item)
-            article_id = clean_text(str(item.get("id") or item.get("articleId") or ""))
-            if not url or not article_id:
+            if not url:
                 continue
             if is_video_or_live_url(url):
                 continue
             if url in seen_discovered:
                 continue
             seen_discovered.add(url)
-            new_items.append({"id": article_id, "url": url, "title": people_search_item_title(item)})
+            new_items.append({"url": url, "title": people_search_item_title(item), "record": item})
 
         limit_label = "ALL" if args.crawl_all_pages and total_pages <= 0 else int(page_limit)
         if total_results:
@@ -430,8 +497,10 @@ def run(args: argparse.Namespace) -> int:
         else:
             print(f"[discover] people.com.cn page={page}/{limit_label}: new={len(new_items)}")
         if not new_items:
+            stagnant_pages += 1
             if not args.crawl_all_pages:
                 break
+            if stagnant_pages >= 3:
                 print(f"[discover] people.com.cn: 连续{stagnant_pages}页无新结果，停止该来源")
                 break
             if total_pages > 0 and page >= total_pages:
@@ -439,18 +508,14 @@ def run(args: argparse.Namespace) -> int:
             page += 1
             time.sleep(0.2)
             continue
+        stagnant_pages = 0
 
         for item in new_items:
             if existing_count + len(articles) >= target_count:
                 break
             crawl_attempt += 1
             print(f"[crawl {crawl_attempt}] {item['url']}")
-            try:
-                detail = fetch_people_detail(session, str(item["id"]), args.timeout)
-            except Exception as exc:
-                print(f"  失败: 详情接口异常 {exc}")
-                continue
-            parsed = extract_people_detail_content(detail, str(item["url"]))
+            parsed = extract_people_search_record_content(item["record"], str(item["url"]))
             if not parsed:
                 print("  跳过: 正文不足")
                 continue
@@ -468,7 +533,7 @@ def run(args: argparse.Namespace) -> int:
                 url=str(item["url"]),
                 published_date=str(parsed["published_date"]),
                 crawled_at=datetime.now().isoformat(),
-                fetch_mode="people_api_search",
+                fetch_mode="people_front_search",
                 full_text=str(parsed["full_text"]),
                 images=list(parsed["images"]),
                 author=str(parsed["author"]),
