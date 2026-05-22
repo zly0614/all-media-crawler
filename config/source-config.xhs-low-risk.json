@@ -1,0 +1,44 @@
+{
+  "xiaohongshu.com": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "xhs",
+    "l2_lt": "cookie",
+    "l2_headless": "true",
+    "l2_enable_cdp_mode": "false",
+    "limit": 12,
+    "required_count": 10,
+    "l2_start_pages": 1,
+    "l2_page_growth_step": 1,
+    "l2_pages_per_attempt": 1,
+    "l2_sleep_sec": 5,
+    "l2_max_comments_count_singlenotes": 0,
+    "self_media_exclude_keywords": [
+      "王者荣耀",
+      "KPL",
+      "赵今麦",
+      "小麦麦",
+      "小麦色",
+      "小麦岛",
+      "咖啡节",
+      "冰球",
+      "面包节",
+      "方便面"
+    ],
+    "self_media_tags": [
+      "小麦",
+      "麦田",
+      "麦苗",
+      "田间",
+      "地里",
+      "返青",
+      "抽穗",
+      "灌浆",
+      "收割",
+      "播种"
+    ],
+    "self_media_tag_match_mode": "any",
+    "self_media_keep_unmatched": false,
+    "self_media_require_crop_relevance": true
+  }
+}

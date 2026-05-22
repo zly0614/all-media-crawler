@@ -18,10 +18,13 @@
 # 使用本代码即表示您同意遵守上述原则和LICENSE中的所有条款。
 
 import asyncio
+import csv
+import json
 import os
+import pathlib
 import random
 from asyncio import Task
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from playwright.async_api import (
     BrowserContext,
@@ -56,8 +59,76 @@ class DouYinCrawler(AbstractCrawler):
         self.index_url = "https://www.douyin.com"
         self.cdp_manager = None
         self.ip_proxy_pool = None  # Proxy IP pool for automatic proxy refresh
+        self.existing_aweme_ids: Set[str] = set()
+        self.existing_aweme_comment_aweme_ids: Set[str] = set()
+
+    def _iter_existing_records(self, item_type: str):
+        if not config.SAVE_DATA_PATH:
+            return
+
+        platform_dir = pathlib.Path(config.SAVE_DATA_PATH) / "douyin"
+        if not platform_dir.exists():
+            return
+
+        for file_type in ("jsonl", "json", "csv"):
+            data_dir = platform_dir / file_type
+            if not data_dir.exists():
+                continue
+            for path in data_dir.glob(f"*_{item_type}.*"):
+                if not path.is_file():
+                    continue
+                try:
+                    if path.suffix.lower() == ".jsonl":
+                        with path.open("r", encoding="utf-8") as f:
+                            for line in f:
+                                line = line.strip()
+                                if not line:
+                                    continue
+                                try:
+                                    record = json.loads(line)
+                                except json.JSONDecodeError:
+                                    continue
+                                if isinstance(record, dict):
+                                    yield record
+                    elif path.suffix.lower() == ".json":
+                        with path.open("r", encoding="utf-8") as f:
+                            payload = json.load(f)
+                        if isinstance(payload, dict):
+                            yield payload
+                        elif isinstance(payload, list):
+                            for record in payload:
+                                if isinstance(record, dict):
+                                    yield record
+                    elif path.suffix.lower() == ".csv":
+                        with path.open("r", encoding="utf-8-sig", newline="") as f:
+                            for row in csv.DictReader(f):
+                                if isinstance(row, dict):
+                                    yield row
+                except Exception as ex:
+                    utils.logger.warning(f"[DouYinCrawler._iter_existing_records] Skip unreadable file: {path}, err: {ex}")
+
+    def _load_existing_local_state(self) -> None:
+        self.existing_aweme_ids.clear()
+        self.existing_aweme_comment_aweme_ids.clear()
+
+        for record in self._iter_existing_records("contents") or []:
+            aweme_id = str(record.get("aweme_id", "")).strip()
+            if aweme_id:
+                self.existing_aweme_ids.add(aweme_id)
+
+        for record in self._iter_existing_records("comments") or []:
+            aweme_id = str(record.get("aweme_id", "")).strip()
+            if aweme_id:
+                self.existing_aweme_comment_aweme_ids.add(aweme_id)
+
+        utils.logger.info(
+            "[DouYinCrawler._load_existing_local_state] "
+            f"loaded local dedup state: aweme_ids={len(self.existing_aweme_ids)}, "
+            f"comment_aweme_ids={len(self.existing_aweme_comment_aweme_ids)}"
+        )
 
     async def start(self) -> None:
+        self._load_existing_local_state()
         playwright_proxy_format, httpx_proxy_format = None, None
         if config.ENABLE_IP_PROXY:
             self.ip_proxy_pool = await create_ip_pool(config.IP_PROXY_POOL_COUNT, enable_validate_ip=True)
@@ -124,9 +195,15 @@ class DouYinCrawler(AbstractCrawler):
             source_keyword_var.set(keyword)
             utils.logger.info(f"[DouYinCrawler.search] Current keyword: {keyword}")
             aweme_list: List[str] = []
+            keyword_seen_aweme_ids: Set[str] = set()
+            stagnant_pages = 0
+            target_unique = max(config.CRAWLER_MAX_NOTES_COUNT, dy_limit_count)
+            page_budget = max(20, ((target_unique + dy_limit_count - 1) // dy_limit_count) * 5)
+            max_page = start_page + page_budget - 1
+            collected_unique = 0
             page = 0
             dy_search_id = ""
-            while (page - start_page + 1) * dy_limit_count <= config.CRAWLER_MAX_NOTES_COUNT:
+            while page <= max_page and collected_unique < target_unique:
                 if page < start_page:
                     utils.logger.info(f"[DouYinCrawler.search] Skip {page}")
                     page += 1
@@ -152,6 +229,7 @@ class DouYinCrawler(AbstractCrawler):
                     break
                 dy_search_id = posts_res.get("extra", {}).get("logid", "")
                 page_aweme_list = []
+                page_new_unique = 0
                 for post_item in posts_res.get("data"):
                     try:
                         aweme_info: Dict = (post_item.get("aweme_info") or post_item.get("aweme_mix_info", {}).get("mix_items")[0])
@@ -159,17 +237,46 @@ class DouYinCrawler(AbstractCrawler):
                         continue
                     if not douyin_store.should_store_douyin_aweme(aweme_info):
                         continue
-                    aweme_list.append(aweme_info.get("aweme_id", ""))
-                    page_aweme_list.append(aweme_info.get("aweme_id", ""))
+                    aweme_id = str(aweme_info.get("aweme_id", "")).strip()
+                    if not aweme_id:
+                        continue
+                    if aweme_id in self.existing_aweme_ids or aweme_id in keyword_seen_aweme_ids:
+                        utils.logger.info(f"[DouYinCrawler.search] Skip existing aweme_id: {aweme_id}")
+                        continue
+                    aweme_list.append(aweme_id)
+                    page_aweme_list.append(aweme_id)
                     await douyin_store.update_douyin_aweme(aweme_item=aweme_info)
+                    self.existing_aweme_ids.add(aweme_id)
+                    keyword_seen_aweme_ids.add(aweme_id)
+                    page_new_unique += 1
+                    collected_unique += 1
                     await self.get_aweme_media(aweme_item=aweme_info)
+                    if collected_unique >= target_unique:
+                        break
+
+                if page_new_unique == 0:
+                    stagnant_pages += 1
+                else:
+                    stagnant_pages = 0
+
+                utils.logger.info(
+                    f"[DouYinCrawler.search] page={page-1} new_unique={page_new_unique}, "
+                    f"collected_unique={collected_unique}/{target_unique}, stagnant_pages={stagnant_pages}"
+                )
                 
                 # Batch get note comments for the current page
-                await self.batch_get_note_comments(page_aweme_list)
+                if page_aweme_list:
+                    await self.batch_get_note_comments(page_aweme_list)
 
                 # Sleep after each page navigation
                 await asyncio.sleep(config.CRAWLER_MAX_SLEEP_SEC)
                 utils.logger.info(f"[DouYinCrawler.search] Sleeping for {config.CRAWLER_MAX_SLEEP_SEC} seconds after page {page-1}")
+                if stagnant_pages >= max(1, int(getattr(config, "SEARCH_MAX_STAGNANT_PAGES", 3))):
+                    utils.logger.info(
+                        f"[DouYinCrawler.search] Stop pagination for keyword '{keyword}' after "
+                        f"{stagnant_pages} stagnant pages"
+                    )
+                    break
             utils.logger.info(f"[DouYinCrawler.search] keyword:{keyword}, aweme_list:{aweme_list}")
 
     async def get_specified_awemes(self):
@@ -206,9 +313,15 @@ class DouYinCrawler(AbstractCrawler):
             if aweme_detail is not None:
                 if not douyin_store.should_store_douyin_aweme(aweme_detail):
                     continue
+                aweme_id = str(aweme_detail.get("aweme_id", "")).strip()
+                if aweme_id in self.existing_aweme_ids:
+                    utils.logger.info(f"[DouYinCrawler.get_specified_awemes] Skip existing aweme_id: {aweme_id}")
+                    continue
                 await douyin_store.update_douyin_aweme(aweme_item=aweme_detail)
+                if aweme_id:
+                    self.existing_aweme_ids.add(aweme_id)
                 await self.get_aweme_media(aweme_item=aweme_detail)
-                kept_aweme_ids.append(str(aweme_detail.get("aweme_id", "")).strip())
+                kept_aweme_ids.append(aweme_id)
         await self.batch_get_note_comments(kept_aweme_ids)
 
     async def get_aweme_detail(self, aweme_id: str, semaphore: asyncio.Semaphore) -> Any:
@@ -238,6 +351,14 @@ class DouYinCrawler(AbstractCrawler):
         task_list: List[Task] = []
         semaphore = asyncio.Semaphore(config.MAX_CONCURRENCY_NUM)
         for aweme_id in aweme_list:
+            normalized_aweme_id = str(aweme_id).strip()
+            if not normalized_aweme_id:
+                continue
+            if normalized_aweme_id in self.existing_aweme_comment_aweme_ids:
+                utils.logger.info(
+                    f"[DouYinCrawler.batch_get_note_comments] Skip existing comments for aweme_id: {normalized_aweme_id}"
+                )
+                continue
             task = asyncio.create_task(self.get_comments(aweme_id, semaphore), name=aweme_id)
             task_list.append(task)
         if len(task_list) > 0:
@@ -256,6 +377,7 @@ class DouYinCrawler(AbstractCrawler):
                     callback=douyin_store.batch_update_dy_aweme_comments,
                     max_count=config.CRAWLER_MAX_COMMENTS_COUNT_SINGLENOTES,
                 )
+                self.existing_aweme_comment_aweme_ids.add(str(aweme_id).strip())
                 # Sleep after fetching comments
                 await asyncio.sleep(crawl_interval)
                 utils.logger.info(f"[DouYinCrawler.get_comments] Sleeping for {crawl_interval} seconds after fetching comments for aweme {aweme_id}")
@@ -306,9 +428,15 @@ class DouYinCrawler(AbstractCrawler):
             if aweme_item is not None:
                 if not douyin_store.should_store_douyin_aweme(aweme_item):
                     continue
+                aweme_id = str(aweme_item.get("aweme_id", "")).strip()
+                if aweme_id in self.existing_aweme_ids:
+                    utils.logger.info(f"[DouYinCrawler.fetch_creator_video_detail] Skip existing aweme_id: {aweme_id}")
+                    continue
                 await douyin_store.update_douyin_aweme(aweme_item=aweme_item)
+                if aweme_id:
+                    self.existing_aweme_ids.add(aweme_id)
                 await self.get_aweme_media(aweme_item=aweme_item)
-                kept_aweme_ids.append(str(aweme_item.get("aweme_id", "")).strip())
+                kept_aweme_ids.append(aweme_id)
         return kept_aweme_ids
 
     async def create_douyin_client(self, httpx_proxy: Optional[str]) -> DouYinClient:

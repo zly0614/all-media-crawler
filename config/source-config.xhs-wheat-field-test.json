@@ -1,0 +1,60 @@
+{
+  "xiaohongshu.com": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "xhs",
+    "l2_lt": "cookie",
+    "l2_headless": "true",
+    "l2_enable_cdp_mode": "false",
+    "limit": 10,
+    "required_count": 11,
+    "l2_start_pages": 1,
+    "l2_page_growth_step": 1,
+    "l2_query_prefixes": [
+      "麦田",
+      "麦苗",
+      "田间",
+      "地里",
+      "冬小麦",
+      "春小麦",
+      "返青",
+      "抽穗",
+      "灌浆",
+      "成熟",
+      "收割",
+      "长势",
+      "病虫害",
+      "倒伏",
+      "亩产",
+      "农户"
+    ],
+    "l2_max_comments_count_singlenotes": 2,
+    "self_media_exclude_keywords": [
+      "王者荣耀",
+      "KPL",
+      "赵今麦",
+      "小麦麦",
+      "小麦色",
+      "小麦岛",
+      "咖啡节",
+      "冰球",
+      "面包节",
+      "方便面"
+    ],
+    "self_media_tags": [
+      "小麦",
+      "麦田",
+      "麦苗",
+      "田间",
+      "地里",
+      "返青",
+      "抽穗",
+      "灌浆",
+      "收割",
+      "播种"
+    ],
+    "self_media_tag_match_mode": "any",
+    "self_media_keep_unmatched": false,
+    "self_media_require_crop_relevance": true
+  }
+}

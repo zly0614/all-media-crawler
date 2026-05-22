@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
+import math
 import os
 import re
 import shutil
@@ -40,9 +41,11 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.append(str(ROOT_DIR))
 
 from scripts.content_tagging import (
+    annotate_and_filter_crop_relevance_in_output_dir,
     annotate_and_filter_exclude_keywords_in_output_dir,
     annotate_and_filter_self_media_tags_in_output_dir,
     annotate_crop_tags_in_output_dir,
+    detect_crop_targets,
 )
 from scripts.output_overview import load_existing_overview, write_source_summary
 from scripts.semantic_filtering import (
@@ -316,50 +319,89 @@ def build_l2_command(
     lt = str(override.get("l2_lt", "qrcode")).strip() or "qrcode"
     headless = str(override.get("l2_headless", "false")).strip() or "false"
     enable_cdp_mode = str(override.get("l2_enable_cdp_mode", "true")).strip() or "true"
-    keywords = str(override.get("keywords", args.query)).strip() or args.query
+    keywords = build_l2_keywords_value(
+        base_query=str(override.get("keywords", args.query)).strip() or args.query,
+        topic=args.topic,
+        override=override,
+    )
     max_notes_count = str(override.get("limit", args.limit))
     max_comments_count_singlenotes = str(override.get("l2_max_comments_count_singlenotes", 20))
+    sleep_sec = str(override.get("l2_sleep_sec", 0)).strip() or "0"
 
     l2_entry = Path(args.l2_project_path or (ROOT_DIR / "reference" / "workflow-complex" / "scripts" / "MediaCrawler"))
-    if shutil.which("uv") and (l2_entry / "pyproject.toml").exists():
-        cmd = [
-            "uv",
-            "run",
-            "main.py",
-        ]
-    else:
-        # Fall back to the current Python runtime, which lets `conda run -n <env>`
-        # drive L2 when uv is not available in the environment.
+    spider_xhs_adapter = ROOT_DIR / "scripts" / "spider_xhs_adapter.py"
+    spider_xhs_repo = ROOT_DIR / "reference" / "workflow-complex" / "scripts" / "Spider_XHS"
+
+    if str(platform).strip().lower() == "xhs" and spider_xhs_adapter.exists() and spider_xhs_repo.exists():
         cmd = [
             sys.executable,
-            "main.py",
+            str(spider_xhs_adapter.resolve()),
+            "--keywords",
+            keywords,
+            "--max_notes_count",
+            max_notes_count,
+            "--start-page",
+            "1",
+            "--max-pages",
+            "1",
+            "--max_comments_count_singlenotes",
+            max_comments_count_singlenotes,
+            "--save_data_path",
+            str(save_path.resolve()),
+            "--sleep-sec",
+            sleep_sec,
         ]
-    cmd.extend([
-        "--platform",
-        platform,
-        "--lt",
-        lt,
-        "--type",
-        search_type,
-        "--keywords",
-        keywords,
-        "--headless",
-        headless,
-        "--enable_cdp_mode",
-        enable_cdp_mode,
-        "--max_notes_count",
-        max_notes_count,
-        "--max_comments_count_singlenotes",
-        max_comments_count_singlenotes,
-        "--save_data_path",
-        str(save_path.resolve()),
-    ])
+    else:
+        if shutil.which("uv") and (l2_entry / "pyproject.toml").exists():
+            cmd = [
+                "uv",
+                "run",
+                "main.py",
+            ]
+        else:
+            # Fall back to the current Python runtime, which lets `conda run -n <env>`
+            # drive L2 when uv is not available in the environment.
+            cmd = [
+                sys.executable,
+                "main.py",
+            ]
+        cmd.extend([
+            "--platform",
+            platform,
+            "--lt",
+            lt,
+            "--type",
+            search_type,
+            "--keywords",
+            keywords,
+            "--headless",
+            headless,
+            "--enable_cdp_mode",
+            enable_cdp_mode,
+            "--max_notes_count",
+            max_notes_count,
+            "--max_comments_count_singlenotes",
+            max_comments_count_singlenotes,
+            "--save_data_path",
+            str(save_path.resolve()),
+        ])
 
-    # Cookie login support (priority: explicit cookie > cookie_file > cookie_env)
-    cookie = str(override.get("l2_cookie", "")).strip()
-    cookie_file = str(override.get("l2_cookie_file", "")).strip()
-    cookie_env = str(override.get("l2_cookie_env", "")).strip()
-    if not cookie and not cookie_file and not cookie_env:
+    # Cookie login support (priority: explicit CLI/params > source override > default file)
+    disable_cookie_injection = bool(override.get("l2_disable_cookie_injection", False))
+    cookie = str(getattr(args, "l2_cookie", "") or "").strip()
+    cookie_file = str(getattr(args, "l2_cookie_file", "") or "").strip()
+    cookie_env = str(getattr(args, "l2_cookie_env", "") or "").strip()
+    if disable_cookie_injection:
+        cookie = ""
+        cookie_file = ""
+        cookie_env = ""
+    if not cookie and not disable_cookie_injection:
+        cookie = str(override.get("l2_cookie", "")).strip()
+    if not cookie_file and not disable_cookie_injection:
+        cookie_file = str(override.get("l2_cookie_file", "")).strip()
+    if not cookie_env and not disable_cookie_injection:
+        cookie_env = str(override.get("l2_cookie_env", "")).strip()
+    if not cookie and not cookie_file and not cookie_env and not disable_cookie_injection:
         default_cookie_path = default_l2_cookie_file(source)
         if default_cookie_path.exists():
             cookie_file = str(default_cookie_path)
@@ -381,6 +423,51 @@ def build_l2_command(
     if isinstance(extra, list):
         cmd.extend([str(x) for x in extra])
     return cmd, str(save_path.resolve())
+
+
+def estimate_l2_page_size(platform: str) -> int:
+    normalized = str(platform or "").strip().lower()
+    if normalized == "xhs":
+        return 20
+    if normalized in {"wb", "dy"}:
+        return 10
+    return 10
+
+
+def build_l2_keywords_value(base_query: str, topic: str, override: Dict[str, Any]) -> str:
+    base = str(base_query or "").strip()
+    topic_text = str(topic or "").strip()
+    queries: List[str] = []
+
+    def push(text: str) -> None:
+        normalized = re.sub(r"\s+", " ", str(text or "").strip())
+        if normalized and normalized not in queries:
+            queries.append(normalized)
+
+    push(base)
+
+    raw_prefixes = override.get("l2_query_prefixes", [])
+    if isinstance(raw_prefixes, list):
+        for item in raw_prefixes:
+            prefix = re.sub(r"\s+", " ", str(item or "").strip())
+            if not prefix:
+                continue
+            push(f"{base} {prefix}" if base else prefix)
+
+    raw_templates = override.get("l2_query_templates", [])
+    if isinstance(raw_templates, list):
+        for item in raw_templates:
+            template = str(item or "").strip()
+            if not template:
+                continue
+            rendered = (
+                template
+                .replace("{query}", base)
+                .replace("{topic}", topic_text)
+            )
+            push(rendered)
+
+    return ",".join(queries)
 
 
 def build_paper_people_command(
@@ -674,6 +761,34 @@ def apply_l2_window_to_mediacrawler_config(
         replace_python_config_constant(bili_cfg, "START_DAY", f"\"{start_day.isoformat()}\"")
         replace_python_config_constant(bili_cfg, "END_DAY", f"\"{end_day.isoformat()}\"")
         replace_python_config_constant(bili_cfg, "BILI_SEARCH_MODE", "\"all_in_time_range\"")
+
+
+def apply_l2_runtime_overrides_to_mediacrawler_config(
+    l2_project_path: str,
+    override: Dict[str, Any],
+) -> None:
+    config_dir = Path(l2_project_path) / "config"
+    base_cfg = config_dir / "base_config.py"
+    if not base_cfg.exists():
+        return
+
+    if "l2_save_login_state" in override:
+        replace_python_config_constant(base_cfg, "SAVE_LOGIN_STATE", "True" if bool(override.get("l2_save_login_state")) else "False")
+    if "l2_auto_close_browser" in override:
+        replace_python_config_constant(base_cfg, "AUTO_CLOSE_BROWSER", "True" if bool(override.get("l2_auto_close_browser")) else "False")
+    if "l2_cdp_headless" in override:
+        replace_python_config_constant(base_cfg, "CDP_HEADLESS", "True" if bool(override.get("l2_cdp_headless")) else "False")
+    if "l2_custom_browser_path" in override:
+        browser_path = str(override.get("l2_custom_browser_path", "") or "").strip().replace("\\", "\\\\")
+        replace_python_config_constant(base_cfg, "CUSTOM_BROWSER_PATH", f"\"{browser_path}\"")
+    if "l2_user_data_dir_template" in override:
+        template = str(override.get("l2_user_data_dir_template", "") or "").strip().replace("\\", "\\\\")
+        if template and "%s" not in template:
+            template = template + "_%s"
+        replace_python_config_constant(base_cfg, "USER_DATA_DIR", f"\"{template}\"")
+    if "l2_sleep_sec" in override:
+        sleep_sec = max(0, int(override.get("l2_sleep_sec", 0)))
+        replace_python_config_constant(base_cfg, "CRAWLER_MAX_SLEEP_SEC", str(sleep_sec))
 
 
 def build_l1_seen_urls_file(out_root: Path, topic: str, category: str, source: str, window_label: str) -> str:
@@ -1011,6 +1126,28 @@ def load_json_records(path: Path) -> List[Dict[str, Any]]:
         elif isinstance(payload, list):
             records.extend(item for item in payload if isinstance(item, dict))
     return records
+
+
+def write_json_records(path: Path, records: List[Dict[str, Any]]) -> None:
+    suffix = path.suffix.lower()
+    safe_records = [item for item in records if isinstance(item, dict)]
+    if suffix == ".jsonl":
+        lines = [json.dumps(item, ensure_ascii=False) for item in safe_records]
+        content = "\n".join(lines)
+        if content:
+            content += "\n"
+        path.write_text(content, encoding="utf-8")
+        return
+
+    if suffix == ".json":
+        if len(safe_records) == 1:
+            payload: Any = safe_records[0]
+        else:
+            payload = safe_records
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        return
+
+    path.write_text(json.dumps(safe_records, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def l2_content_id(rec: Dict[str, Any]) -> str:
@@ -1674,6 +1811,23 @@ def apply_self_media_tag_filter_to_l2_output(
         print("[L2 self-media tags] no json/jsonl files to process")
 
 
+def apply_crop_relevance_filter_to_l2_output(
+    save_path: str,
+    crop_targets: List[str],
+) -> None:
+    files, records, tagged, kept = annotate_and_filter_crop_relevance_in_output_dir(
+        save_path,
+        crop_targets=crop_targets,
+    )
+    if files > 0:
+        print(
+            f"[L2 crop relevance] files={files}, records={records}, "
+            f"tagged={tagged}, kept={kept}, crop_targets={crop_targets}"
+        )
+    else:
+        print("[L2 crop relevance] no content/comment files to process")
+
+
 def apply_exclude_keyword_filter_to_l2_output(
     save_path: str,
     exclude_keywords: List[str],
@@ -1786,9 +1940,14 @@ def main() -> int:
     parser.add_argument("--window-size-days", type=int, default=1, help="window size in days")
     parser.add_argument("--window-recent-first", action="store_true", help="process time windows from recent to older")
     parser.add_argument("--window-auto-backfill", action="store_true", help="if no window dates are given, build windows from today backward")
+    parser.add_argument("--disable-window-auto-backfill", action="store_true", help="disable implicit auto backfill for L2/self_media sources")
     parser.add_argument("--window-lookback-days", type=int, default=30, help="days to look back when --window-auto-backfill is enabled")
     parser.add_argument("--source-config", default="", help="source-level override config JSON")
     parser.add_argument("--l2-project-path", default="", help="L2 MediaCrawler project path (default: local workflow-complex/scripts/MediaCrawler)")
+    parser.add_argument("--l2-cookie", default="", help="external cookie string for self_media/L2 sources")
+    parser.add_argument("--l2-cookie-file", default="", help="external cookie file path for self_media/L2 sources")
+    parser.add_argument("--l2-cookie-env", default="", help="environment variable name that stores cookie text for self_media/L2 sources")
+    parser.add_argument("--disable-semantic-filter", action="store_true", help="disable semantic filtering for this run")
     parser.add_argument("--max-attempts-per-source", type=int, default=10, help="hard cap attempts per source (default: 10, 0 = no cap)")
     parser.add_argument("--retry-interval-sec", type=int, default=3, help="retry interval in non-continuous mode")
     parser.add_argument("--continue-on-error", action="store_true", help="continue to next source on failure")
@@ -1823,6 +1982,10 @@ def main() -> int:
     )
     l2_project_path = args.l2_project_path or os.environ.get("PROJECT_PATH", "") or default_l2_project
     semantic_filter_cfg = build_semantic_filter_config(ROOT_DIR, l2_project_path=l2_project_path)
+    if args.disable_semantic_filter:
+        semantic_filter_cfg["enabled"] = False
+        semantic_filter_cfg["rawEnabled"] = False
+        print("[semantic filter] disabled by --disable-semantic-filter")
     if semantic_filter_cfg.get("rawEnabled") and not semantic_filter_cfg.get("enabled"):
         print(
             "[semantic filter] configured but incomplete; "
@@ -1837,7 +2000,7 @@ def main() -> int:
     window_start_raw = args.window_start_date
     window_end_raw = args.window_end_date
     auto_backfill_enabled = bool(args.window_auto_backfill)
-    if not window_start_raw and not window_end_raw:
+    if not window_start_raw and not window_end_raw and not args.disable_window_auto_backfill:
         has_l2_source = any(source_uses_l2(source, cfg.get(source, {}) if isinstance(cfg, dict) else {}) for source in sources)
         if has_l2_source:
             auto_backfill_enabled = True
@@ -1920,11 +2083,15 @@ def main() -> int:
                     continue
 
                 if str(override.get("l2_lt", "qrcode")).strip().lower() == "cookie":
+                    has_external_cookie_cfg = any(
+                        str(getattr(args, k, "") or "").strip()
+                        for k in ("l2_cookie", "l2_cookie_file", "l2_cookie_env")
+                    )
                     has_cookie_cfg = any(
                         str(override.get(k, "")).strip()
                         for k in ("l2_cookie", "l2_cookie_file", "l2_cookie_env")
                     )
-                    if not has_cookie_cfg and not default_l2_cookie_file(source).exists():
+                    if not has_external_cookie_cfg and not has_cookie_cfg and not default_l2_cookie_file(source).exists():
                         failed += 1
                         print(
                             f"\n[{idx}/{total}] source={source} uses cookie login but no cookie config found "
@@ -2031,6 +2198,10 @@ def main() -> int:
                         start_day=window_start,
                         end_day=window_end,
                     )
+                    apply_l2_runtime_overrides_to_mediacrawler_config(
+                        l2_project_path=l2_project_path,
+                        override=override,
+                    )
 
                 attempt = 0
                 source_done = False
@@ -2038,6 +2209,14 @@ def main() -> int:
                 idle_rounds = 0
                 base_l1_limit = int(override.get("limit", args.limit))
                 base_l1_fetch_rounds = int(override.get("max_fetch_rounds", args.l1_max_fetch_rounds))
+                l2_page_size = estimate_l2_page_size(platform)
+                base_l2_pages = int(
+                    override.get(
+                        "l2_start_pages",
+                        max(1, math.ceil(max(1, int(override.get("limit", args.limit))) / max(1, l2_page_size))),
+                    )
+                )
+                l2_page_growth_step = int(override.get("l2_page_growth_step", 1))
                 if window_start is not None and window_end is not None and route == "l1":
                     # Make windowed L1 crawl aggressive by default to reduce manual tuning.
                     base_l1_limit = max(base_l1_limit, 1000)
@@ -2086,13 +2265,33 @@ def main() -> int:
                         run_cmd = set_cli_arg(run_cmd, "--query", window_query)
                         run_cmd = set_cli_arg(run_cmd, "--topic", args.topic)
                     else:
-                        run_cmd = set_cli_arg(run_cmd, "--keywords", window_query)
+                        run_cmd = set_cli_arg(
+                            run_cmd,
+                            "--keywords",
+                            build_l2_keywords_value(
+                                base_query=window_query,
+                                topic=args.topic,
+                                override=override,
+                            ),
+                        )
 
                     if continuous_mode and route == "l1":
                         dynamic_limit = max(1, base_l1_limit) * attempt
                         dynamic_fetch_rounds = max(1, base_l1_fetch_rounds + (attempt - 1) * args.continuous_round_step)
                         run_cmd = set_cli_arg(run_cmd, "--limit", str(dynamic_limit))
                         run_cmd = set_cli_arg(run_cmd, "--max-fetch-rounds", str(dynamic_fetch_rounds))
+                    elif route == "l2":
+                        dynamic_l2_pages = max(1, base_l2_pages)
+                        if attempt > 1:
+                            dynamic_l2_pages += max(1, l2_page_growth_step) * (attempt - 1)
+                        dynamic_l2_limit = max(1, dynamic_l2_pages) * max(1, l2_page_size)
+                        run_cmd = set_cli_arg(run_cmd, "--max_notes_count", str(dynamic_l2_limit))
+                        if str(platform).strip().lower() == "xhs":
+                            page_batch_size = int(override.get("l2_pages_per_attempt", dynamic_l2_pages))
+                            page_batch_size = max(1, page_batch_size)
+                            start_page = 1 + (attempt - 1) * page_batch_size
+                            run_cmd = set_cli_arg(run_cmd, "--start-page", str(start_page))
+                            run_cmd = set_cli_arg(run_cmd, "--max-pages", str(page_batch_size))
 
                     print(
                         f"\n[{idx}/{total}] source={source} category={category} "
@@ -2119,6 +2318,13 @@ def main() -> int:
                         if route == "l2":
                             dedup_l2_content_only(l2_save_path)
                             apply_crop_tags_to_l2_output(l2_save_path, query=window_query, topic=args.topic)
+                            if bool(override.get("self_media_require_crop_relevance", False)):
+                                crop_targets = detect_crop_targets(query=window_query, topic=args.topic)
+                                if crop_targets:
+                                    apply_crop_relevance_filter_to_l2_output(
+                                        l2_save_path,
+                                        crop_targets=crop_targets,
+                                    )
                             raw_exclude_keywords = override.get("self_media_exclude_keywords", [])
                             exclude_keywords = [str(item).strip() for item in raw_exclude_keywords if str(item).strip()] if isinstance(raw_exclude_keywords, list) else []
                             if exclude_keywords:

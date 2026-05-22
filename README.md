@@ -226,6 +226,147 @@ flowchart TD
 - 它不是因为“先统一爬完、最后还没来得及筛”才出现的。
 - 也就是说，问题重点不在调度顺序，而在 `L2` 后处理里的过滤规则太松，尤其是语义筛选 prompt 和阈值设置。
 
+## 自媒体舆情链路图
+
+下面这张图单独展开 `self_media / L2` 的执行链路，重点回答“从 cookie 获取开始，到最终落盘，中间经过了哪些阶段”。
+
+```mermaid
+flowchart TD
+    A["外部登录态输入<br/>--l2-cookie / --l2-cookie-file / --l2-cookie-env<br/>或 config/cookies/&lt;source&gt;.txt"] --> B["run_by_source.py<br/>读取 source-config 并路由到 L2"]
+    B --> C["build_l2_command()<br/>组装 platform / keywords / cookies / headless / cdp / limit"]
+    C --> D["MediaCrawler main.py"]
+
+    D --> E["启动浏览器上下文<br/>标准模式或 CDP 模式"]
+    E --> F["平台 Client 初始化<br/>以小红书/微博/抖音等平台适配器为核心"]
+    F --> G["登录态检查 pong()"]
+    G -->|未登录| H["cookie 注入浏览器会话<br/>并同步 cookies 到 API client"]
+    G -->|已登录| I["直接进入搜索"]
+    H --> I
+
+    I --> J["按关键词搜索<br/>可选时间窗回填后变成 window_query"]
+    J --> K["分页拉取搜索结果"]
+    K --> L["过滤 rec_query / hot_query 等非正文结果"]
+    L --> M["逐条拉取 note/detail"]
+    M --> N["按需抓取 comments"]
+    N --> O["原始平台数据落盘<br/>xhs/jsonl/search_contents_*.jsonl<br/>xhs/jsonl/search_comments_*.jsonl"]
+
+    O --> P["dedup_l2_content_only<br/>内容去重"]
+    P --> Q["apply_crop_tags_to_l2_output<br/>作物标签标注"]
+    Q --> R["apply_crop_relevance_filter_to_l2_output<br/>农业地物/田间相关性过滤"]
+    R --> S["apply_exclude_keyword_filter_to_l2_output<br/>排除词过滤"]
+    S --> T["apply_self_media_tag_filter_to_l2_output<br/>自媒体标签过滤"]
+    T --> U["apply_semantic_filter_to_l2_output<br/>语义筛选"]
+    U --> V["normalize_l2_output_to_article_dirs<br/>转成 article.json / article.md / comments.json / images.txt"]
+    V --> W["write_source_summary / topic-summary.json<br/>来源级与主题级汇总"]
+```
+
+### 链路说明
+
+1. `run_by_source.py` 是统一入口，先决定来源是否走 `self_media / L2`。
+2. 登录态优先级是：命令行外部输入 > `source-config` > `config/cookies/<source>.txt`。
+3. `MediaCrawler` 不是单纯抓 HTML，而是“浏览器会话 + 平台接口”混合抓取。
+4. 原始结果先以平台结构化数据落盘，后面再经过去重、标签、相关性、语义过滤。
+5. 最终只有通过后处理链的内容，才会被标准化成统一的 `article` 目录结构。
+
+### 自媒体内部搜索参数
+
+下面这张表统计的是 `self_media / L2 / MediaCrawler` 这一层真正参与“搜索”的参数，分为：
+- 通用抓取参数：命令行就能传，适用于多个平台
+- 微博内部搜索参数：微博搜索接口和微博配置里实际使用的参数
+- 抖音内部搜索参数：抖音搜索接口和抖音配置里实际使用的参数
+
+#### 1. 通用抓取参数
+
+| 参数名 | 层级 | 位置 | 含义 | 当前是否已由大项目外层透传 |
+| --- | --- | --- | --- | --- |
+| `platform` | 通用 | `MediaCrawler/cmd_arg/arg.py` | 选择平台，常见值有 `wb`、`dy`、`xhs`、`zhihu`、`ks`、`bili`、`tieba` | 是 |
+| `lt` | 通用 | `MediaCrawler/cmd_arg/arg.py` | 登录方式，可选 `qrcode`、`phone`、`cookie` | 是 |
+| `type` | 通用 | `MediaCrawler/cmd_arg/arg.py` | 抓取模式，可选 `search`、`detail`、`creator` | 是 |
+| `start` | 通用 | `MediaCrawler/cmd_arg/arg.py` | 搜索起始页码 | 目前未单独透传，走内部默认值 |
+| `keywords` | 通用 | `MediaCrawler/cmd_arg/arg.py` | 搜索关键词，多个关键词用逗号分隔 | 是 |
+| `get_comment` | 通用 | `MediaCrawler/cmd_arg/arg.py` | 是否抓取一级评论 | 目前未单独透传 |
+| `get_sub_comment` | 通用 | `MediaCrawler/cmd_arg/arg.py` | 是否抓取二级评论 | 目前未单独透传 |
+| `headless` | 通用 | `MediaCrawler/cmd_arg/arg.py` | 是否启用无头浏览器 | 是 |
+| `cookies` | 通用 | `MediaCrawler/cmd_arg/arg.py` | 直接传入 cookie 登录态 | 是 |
+| `specified_id` | 通用 | `MediaCrawler/cmd_arg/arg.py` | `detail` 模式下指定内容 ID 或 URL | 否 |
+| `creator_id` | 通用 | `MediaCrawler/cmd_arg/arg.py` | `creator` 模式下指定创作者 ID 或 URL | 否 |
+| `max_comments_count_singlenotes` | 通用 | `MediaCrawler/cmd_arg/arg.py` | 每条内容最多抓取多少一级评论 | 是 |
+| `max_notes_count` | 通用 | `MediaCrawler/cmd_arg/arg.py` | 最多抓取多少条内容 | 是 |
+| `max_concurrency_num` | 通用 | `MediaCrawler/cmd_arg/arg.py` | 最大并发抓取数 | 目前未单独透传 |
+| `save_data_path` | 通用 | `MediaCrawler/cmd_arg/arg.py` | L2 原始输出目录 | 是 |
+| `enable_ip_proxy` | 通用 | `MediaCrawler/cmd_arg/arg.py` | 是否启用代理池 | 目前未单独透传 |
+| `enable_cdp_mode` | 通用 | `MediaCrawler/cmd_arg/arg.py` | 是否启用 CDP 浏览器接管模式 | 是 |
+| `ip_proxy_pool_count` | 通用 | `MediaCrawler/cmd_arg/arg.py` | 代理池大小 | 目前未单独透传 |
+| `ip_proxy_provider_name` | 通用 | `MediaCrawler/cmd_arg/arg.py` | 代理服务提供方 | 目前未单独透传 |
+
+#### 2. 微博内部搜索参数
+
+| 参数名 | 层级 | 位置 | 含义 | 默认/可选值 | 当前是否已由大项目外层透传 |
+| --- | --- | --- | --- | --- | --- |
+| `keyword` | 搜索请求 | `media_platform/weibo/client.py` | 本次搜索的关键词 | 来自 `keywords` | 是 |
+| `page` | 搜索请求 | `media_platform/weibo/client.py` | 当前搜索页码 | 从 `start` 开始递增 | 间接受 `start` 控制 |
+| `search_type` | 搜索请求 | `media_platform/weibo/client.py` | 微博搜索类型 | 见下方 `WEIBO_SEARCH_TYPE` | 否 |
+| `WEIBO_SEARCH_TYPE` | 平台配置 | `config/weibo_config.py` | 控制微博搜索是综合、实时、热门还是视频 | `default` / `real_time` / `popular` / `video` | 否 |
+| `START_PAGE` | 通用配置 | `cmd_arg/arg.py` | 搜索起始页 | 整数 | 目前未单独透传 |
+| `CRAWLER_MAX_NOTES_COUNT` | 通用配置 | `cmd_arg/arg.py` | 微博最多抓多少条内容 | 整数 | 是 |
+| `ENABLE_WEIBO_FULL_TEXT` | 平台配置 | `config/weibo_config.py` | 是否对搜索结果再补抓全文 | `True` / `False` | 否 |
+| `containerid` | 搜索请求 | `media_platform/weibo/client.py` | 微博移动端搜索容器 ID，实际由 `search_type + keyword` 拼成 | `100103type=<type>&q=<keyword>` | 内部自动生成 |
+| `page_type` | 搜索请求 | `media_platform/weibo/client.py` | 搜索页类型 | 固定 `searchall` | 内部固定 |
+
+微博 `search_type` 枚举值：
+
+| 配置值 | 实际枚举 | 含义 |
+| --- | --- | --- |
+| `default` | `SearchType.DEFAULT = "1"` | 综合 |
+| `real_time` | `SearchType.REAL_TIME = "61"` | 实时 |
+| `popular` | `SearchType.POPULAR = "60"` | 热门 |
+| `video` | `SearchType.VIDEO = "64"` | 视频 |
+
+#### 3. 抖音内部搜索参数
+
+| 参数名 | 层级 | 位置 | 含义 | 默认/可选值 | 当前是否已由大项目外层透传 |
+| --- | --- | --- | --- | --- | --- |
+| `keyword` | 搜索请求 | `media_platform/douyin/client.py` | 本次搜索的关键词 | 来自 `keywords` | 是 |
+| `offset` | 搜索请求 | `media_platform/douyin/client.py` | 搜索结果偏移量，不是页码 | 按页递增计算 | 内部自动生成 |
+| `search_channel` | 搜索请求 | `media_platform/douyin/client.py` | 搜索频道 | `GENERAL` / `VIDEO` / `USER` / `LIVE` | 否 |
+| `sort_type` | 搜索请求 | `media_platform/douyin/client.py` | 搜索排序方式 | `GENERAL` / `MOST_LIKE` / `LATEST` | 否 |
+| `publish_time` | 搜索请求 | `media_platform/douyin/client.py` | 发布时间筛选 | `UNLIMITED` / `ONE_DAY` / `ONE_WEEK` / `SIX_MONTH` | 部分，当前主要走内部配置 |
+| `search_id` | 搜索请求 | `media_platform/douyin/client.py` | 搜索会话 ID，用于分页续查 | 首次为空，后续取上一页 `extra.logid` | 内部自动生成 |
+| `PUBLISH_TIME_TYPE` | 平台配置 | `config/dy_config.py` | 控制抖音搜索时间范围 | `0` / `1` / `7` / `180` | 否 |
+| `count` | 搜索请求 | `media_platform/douyin/client.py` | 单次请求返回条数 | 当前固定 `15` | 否 |
+| `enable_history` | 搜索请求 | `media_platform/douyin/client.py` | 是否带搜索历史上下文 | 当前固定 `1` | 否 |
+| `search_source` | 搜索请求 | `media_platform/douyin/client.py` | 搜索来源标识 | 当前固定 `tab_search` | 否 |
+| `query_correct_type` | 搜索请求 | `media_platform/douyin/client.py` | 是否开启查询纠错 | 当前固定 `1` | 否 |
+| `is_filter_search` | 搜索请求 | `media_platform/douyin/client.py` | 是否启用筛选模式 | 默认 `0`，启用排序/时间筛选时为 `1` | 内部自动生成 |
+| `need_filter_settings` | 搜索请求 | `media_platform/douyin/client.py` | 是否要求返回筛选配置 | 当前固定 `1` | 否 |
+| `list_type` | 搜索请求 | `media_platform/douyin/client.py` | 结果列表类型 | 当前固定 `multi` | 否 |
+| `filter_selected` | 搜索请求 | `media_platform/douyin/client.py` | 当启用时间/排序筛选时传入的筛选 JSON | 由 `sort_type + publish_time` 生成 | 内部自动生成 |
+| `a_bogus` | 搜索请求 | `media_platform/douyin/client.py` | 抖音前端签名参数 | 浏览器环境实时生成 | 否 |
+| `msToken` | 搜索请求 | `media_platform/douyin/client.py` | 从浏览器 `localStorage` 提取的前端态 | 浏览器会话提供 | 否 |
+
+抖音枚举值：
+
+| 参数 | 可选值 | 含义 |
+| --- | --- | --- |
+| `search_channel` | `GENERAL` | 综合搜索 |
+| `search_channel` | `VIDEO` | 视频搜索 |
+| `search_channel` | `USER` | 用户搜索 |
+| `search_channel` | `LIVE` | 直播搜索 |
+| `sort_type` | `GENERAL` | 综合排序 |
+| `sort_type` | `MOST_LIKE` | 最多点赞 |
+| `sort_type` | `LATEST` | 最新发布 |
+| `publish_time` | `UNLIMITED` | 不限时间 |
+| `publish_time` | `ONE_DAY` | 近一天 |
+| `publish_time` | `ONE_WEEK` | 近一周 |
+| `publish_time` | `SIX_MONTH` | 近半年 |
+
+#### 4. 现阶段结论
+
+- 大项目外层现在已经比较稳定透传的是：`platform`、`lt`、`type`、`keywords`、`headless`、`cookies`、`max_notes_count`、`max_comments_count_singlenotes`、`enable_cdp_mode`、`save_data_path`。
+- 微博真正影响搜索结果分布、但目前还没有外提到 `source-config.json` 的关键参数是：`WEIBO_SEARCH_TYPE`、`ENABLE_WEIBO_FULL_TEXT`。
+- 抖音真正影响搜索结果分布、但目前还没有外提到 `source-config.json` 的关键参数是：`search_channel`、`sort_type`、`publish_time`、`count`。
+- 如果后续要提升“不同主题下自媒体结果的可控性”，优先建议把上面这些平台内部搜索参数外提到来源配置层。
+
 ## 目录结构
 
 - `README.md`
@@ -501,6 +642,105 @@ output/
 - `config/source-config.external.zh.json` 仅保留为后续扩展占位
 - `reuters.com` 与 `www.reuters.com` 仍保持排除，不放入支持列表
 
+### 外站多主题批量抓取
+
+当前这 3 个国外站点已经支持按 `config/topics.txt` 批量抓取，并且输出目录结构与其他信息源一致，仍然走统一的 `run_by_source.py` 落盘逻辑。
+
+默认参数文件：
+
+- `config/run_external_sites.params.json`
+
+默认行为：
+
+- 来源固定为 `brownfieldagnews.com,agriculture.com,timesofindia.indiatimes.com`
+- 主题文件为 `config/topics.txt`
+- 每个主题下，每个站点目标抓取 `200` 条
+- 输出根目录默认仍是 `output`
+
+运行示例：
+
+```bash
+python scripts/run_external_multi_topics.py --params-file config/run_external_sites.params.json
+```
+
+只看命令不实际执行：
+
+```bash
+python scripts/run_external_multi_topics.py --params-file config/run_external_sites.params.json --dry-run
+```
+
+临时覆盖默认参数：
+
+```bash
+python scripts/run_external_multi_topics.py --params-file config/run_external_sites.params.json --topics "小麦,玉米" --limit 200 --required-per-source 200
+```
+
+## 本地向量库
+
+当前仓库已经支持基于现有 `output/<topic>/<category>/<source>/<article>/article.json` 结构构建本地向量库，用于：
+
+- 快速相似检索
+- 重复候选发现
+- 后续接入更强的向量去重流程
+
+实现位置：
+
+- `scripts/local_vector_store.py`
+
+默认存储目录：
+
+- `output/_vector_store`
+
+当前默认后端：
+
+- 本地 `TF-IDF` 字符 n-gram 向量
+- 元数据保存在 `sqlite`
+- 向量索引和向量化器保存在本地文件
+
+### 1. 构建向量库
+
+从整个输出目录构建：
+
+```bash
+python scripts/local_vector_store.py build --input-root output --store-dir output/_vector_store
+```
+
+从单个主题目录构建：
+
+```bash
+python scripts/local_vector_store.py build --input-root output/玉米 --store-dir output/_vector_store_corn
+```
+
+### 2. 相似检索
+
+```bash
+python scripts/local_vector_store.py search --store-dir output/_vector_store --query "wheat fertilizer market" --top-k 10
+```
+
+可选过滤：
+
+```bash
+python scripts/local_vector_store.py search --store-dir output/_vector_store --query "winter wheat drought" --topic 小麦 --source www.agriculture.com --top-k 10
+```
+
+### 3. 重复候选报告
+
+```bash
+python scripts/local_vector_store.py dedup-report --store-dir output/_vector_store --threshold 0.92 --top-k 10
+```
+
+输出到文件：
+
+```bash
+python scripts/local_vector_store.py dedup-report --store-dir output/_vector_store --threshold 0.92 --top-k 10 --output output/vector-dedup-report.json
+```
+
+### 4. 查看库状态
+
+```bash
+python scripts/local_vector_store.py stats --store-dir output/_vector_store
+```
+
 ### 需要后续接入
 
 下面这些来源目前是“需要支持”，但还没有在当前代码里完成独立接入：
@@ -763,6 +1003,110 @@ Linux:
 conda run -n test python scripts/run_by_source.py --query ai --topic test-continuous --sources people.com.cn,weibo.com --window-start-date 2024-12-01 --window-end-date 2024-12-03 --window-size-days 1 --continuous --continuous-idle-rounds 2 --continuous-growth-min 1 --continuous-sleep-sec 3 --output-root output --continue-on-error
 ```
 
+## 小红书低风控累计抓取（Spider_XHS）
+
+当前 `xiaohongshu.com` 已切换为优先走：
+
+- `scripts/spider_xhs_adapter.py`
+- `reference/workflow-complex/scripts/Spider_XHS`
+
+不再优先使用原来的 `MediaCrawler xhs` 搜索链路。
+
+### 适用场景
+
+这套模式适合：
+
+- 小红书账号风控压力较高
+- 不适合高频翻页、批量抓评论
+- 需要先把候选池做小，再依赖规则和语义筛选保留高相关内容
+
+### 当前推荐策略
+
+- 每轮只抓 `1` 页
+- 页间 `sleep 5s`
+- 不抓评论
+- 跨页累计候选池，不覆盖前一页结果
+- 每次新增内容先做精确去重，再做向量近似去重
+- 对累计池统一执行：
+  - `crop relevance`
+  - `exclude keywords`
+  - `self_media tags`
+  - `semantic filter`
+- 当“最终通过全部筛选后的条数”达到 `required_count` 时立即停止
+
+### 关键配置
+
+推荐直接使用：
+
+- `config/source-config.xhs-low-risk.json`
+
+这份配置当前的关键参数是：
+
+- `required_count = 10`
+- `l2_pages_per_attempt = 1`
+- `l2_start_pages = 1`
+- `l2_page_growth_step = 1`
+- `l2_sleep_sec = 5`
+- `l2_max_comments_count_singlenotes = 0`
+- `self_media_require_crop_relevance = true`
+
+### 风控缓解措施表
+
+| 措施 | 配置/实现位置 | 当前值 | 风控作用 |
+| --- | --- | --- | --- |
+| 单轮只抓 1 页 | `l2_pages_per_attempt` | `1` | 避免一次性深翻页，降低短时间搜索密度 |
+| 逐轮顺延页码 | `l2_start_pages` + `l2_page_growth_step` | `1` + `1` | 只在前一轮不够时继续翻下一页，避免无意义深抓 |
+| 每页休眠 | `l2_sleep_sec` | `5` 秒 | 拉开翻页节奏，减少连续请求特征 |
+| 不抓评论 | `l2_max_comments_count_singlenotes` | `0` | 直接停掉最容易触发风控的评论接口 |
+| 达标即停 | `required_count` | `10` | 达到可用样本后立即停止，避免多余请求 |
+| 跨页累计 | `scripts/spider_xhs_adapter.py` | 已启用 | 不覆盖前一页结果，减少重复重跑 |
+| 精确去重 | `scripts/spider_xhs_adapter.py` | 已启用 | 通过 `note_id/url/text key` 避免重复候选进入后续链路 |
+| 向量近似去重 | `scripts/spider_xhs_adapter.py` | 已启用 | 对新增候选做相似去重，减少重复语义内容 |
+| 地物相关性过滤 | `self_media_require_crop_relevance` | `true` | 先压掉与农业地物无关的噪声，减少后续处理量 |
+| 排除词过滤 | `self_media_exclude_keywords` | 已配置 | 提前过滤游戏、人名、非农业歧义内容 |
+| 自媒体标签过滤 | `self_media_tags` | 已配置 | 用 `麦田/麦苗/田间/收割` 等词收紧候选池 |
+| 语义筛选 | `semantic filter` | 已启用 | 只保留最终语义相关内容，避免为了凑数继续翻页 |
+
+### 累计抓取逻辑
+
+```mermaid
+flowchart TD
+    A["第 N 轮按页抓取<br/>start-page / max-pages"] --> B["把新页结果追加到累计候选池"]
+    B --> C["精确去重<br/>note_id / url / text key"]
+    C --> D["向量近似去重<br/>增量候选与累计池比对"]
+    D --> E["crop relevance"]
+    E --> F["exclude keywords"]
+    F --> G["self_media tags"]
+    G --> H["semantic filter"]
+    H --> I{"最终保留条数 >= required_count ?"}
+    I -->|是| J["停止抓取并落盘 article.json/article.md"]
+    I -->|否| K["翻下一页继续累计"]
+    K --> A
+```
+
+### 测试命令
+
+```bash
+C:\Users\diit\miniconda3\envs\test\python.exe scripts/run_by_source.py --query 小麦 --topic 小麦 --sources xiaohongshu.com --source-config config/source-config.xhs-low-risk.json --output-root output --disable-window-auto-backfill --max-attempts-per-source 4
+```
+
+### 已验证结果
+
+在 `小麦` 主题下，使用最新可用 cookie 和上述低风控配置，已经稳定复现出：
+
+- 第 `1` 页后保留约 `5-6` 条
+- 第 `2` 页累计后保留可达到 `10-11` 条
+- 达到 `required_count = 10` 后自动停止
+
+这说明当前小红书推荐链路已经具备：
+
+- 低风控节奏
+- 跨页累计
+- 增量去重
+- 规则筛选
+- 语义筛选
+- 达标即停
+
 说明：
 
 - 对 L1：
@@ -872,6 +1216,27 @@ Linux:
 
 ```bash
 conda run -n test python scripts/run_by_source.py --query ai --topic test-l2 --sources weibo.com --output-root output --continue-on-error
+```
+
+如果不想把自媒体 cookie 写死在 `source-config.json` 或 `config/cookies/<source>.txt`，也可以在测试时直接从外部传入，例如：
+
+```bash
+conda run -n test python scripts/run_by_source.py --query ai --topic test-l2 --sources weibo.com --output-root output --l2-cookie-env WEIBO_COOKIE
+```
+
+可用的外部参数有：
+
+- `--l2-cookie`
+  - 直接传 cookie 字符串
+- `--l2-cookie-file`
+  - 传 cookie 文件路径
+- `--l2-cookie-env`
+  - 传环境变量名，脚本会从该环境变量读取 cookie
+
+优先级：
+
+```text
+命令行 / params-file 外部输入 > source-config 里的 l2_cookie* > config/cookies/<source>.txt
 ```
 
 ### 6. 单独测试混合调度

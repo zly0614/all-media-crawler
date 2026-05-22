@@ -254,8 +254,14 @@ class WeiboCrawler(AbstractCrawler):
         for keyword in config.KEYWORDS.split(","):
             source_keyword_var.set(keyword)
             utils.logger.info(f"[WeiboCrawler.search] Current search keyword: {keyword}")
+            keyword_seen_note_ids: Set[str] = set()
+            stagnant_pages = 0
+            target_unique = max(config.CRAWLER_MAX_NOTES_COUNT, weibo_limit_count)
+            page_budget = max(20, ((target_unique + weibo_limit_count - 1) // weibo_limit_count) * 5)
+            max_page = start_page + page_budget - 1
+            collected_unique = 0
             page = 1
-            while (page - start_page + 1) * weibo_limit_count <= config.CRAWLER_MAX_NOTES_COUNT:
+            while page <= max_page and collected_unique < target_unique:
                 if page < start_page:
                     utils.logger.info(f"[WeiboCrawler.search] Skip page: {page}")
                     page += 1
@@ -266,20 +272,38 @@ class WeiboCrawler(AbstractCrawler):
                 note_list = filter_search_result_card(search_res.get("cards"))
                 # If full text fetching is enabled, batch get full text of posts
                 note_list = await self.batch_get_notes_full_text(note_list)
+                page_new_unique = 0
                 for note_item in note_list:
                     if note_item:
                         mblog: Dict = note_item.get("mblog")
                         if mblog:
                             if not weibo_store.should_store_weibo_note(note_item):
                                 continue
-                            note_id = str(mblog.get("id"))
-                            if note_id in self.existing_note_ids:
+                            note_id = str(mblog.get("id", "")).strip()
+                            if not note_id:
+                                continue
+                            if note_id in self.existing_note_ids or note_id in keyword_seen_note_ids:
                                 utils.logger.info(f"[WeiboCrawler.search] Skip existing note_id: {note_id}")
                                 continue
                             note_id_list.append(note_id)
                             await weibo_store.update_weibo_note(note_item)
                             self.existing_note_ids.add(note_id)
+                            keyword_seen_note_ids.add(note_id)
+                            page_new_unique += 1
+                            collected_unique += 1
                             await self.get_note_images(mblog)
+                            if collected_unique >= target_unique:
+                                break
+
+                if page_new_unique == 0:
+                    stagnant_pages += 1
+                else:
+                    stagnant_pages = 0
+
+                utils.logger.info(
+                    f"[WeiboCrawler.search] page={page} new_unique={page_new_unique}, "
+                    f"collected_unique={collected_unique}/{target_unique}, stagnant_pages={stagnant_pages}"
+                )
 
                 page += 1
 
@@ -287,7 +311,15 @@ class WeiboCrawler(AbstractCrawler):
                 await asyncio.sleep(config.CRAWLER_MAX_SLEEP_SEC)
                 utils.logger.info(f"[WeiboCrawler.search] Sleeping for {config.CRAWLER_MAX_SLEEP_SEC} seconds after page {page-1}")
 
-                await self.batch_get_notes_comments(note_id_list)
+                if note_id_list:
+                    await self.batch_get_notes_comments(note_id_list)
+
+                if stagnant_pages >= max(1, int(getattr(config, "SEARCH_MAX_STAGNANT_PAGES", 3))):
+                    utils.logger.info(
+                        f"[WeiboCrawler.search] Stop pagination for keyword '{keyword}' after "
+                        f"{stagnant_pages} stagnant pages"
+                    )
+                    break
 
     async def get_specified_notes(self):
         """
