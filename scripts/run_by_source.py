@@ -232,6 +232,24 @@ def build_topic_summary_path(output_root: Path, topic: str) -> Path:
     return output_root / sanitize_path_part(topic) / "topic-summary.json"
 
 
+def build_l2_raw_dir(source_output_dir: Path, window_label: str) -> Path:
+    return source_output_dir / "raw" / sanitize_path_part(window_label)
+
+
+def build_l2_processed_dir(source_output_dir: Path, window_label: str) -> Path:
+    return source_output_dir / "processed" / sanitize_path_part(window_label)
+
+
+def refresh_l2_processed_dir(raw_dir: Path, processed_dir: Path) -> None:
+    if processed_dir.exists():
+        shutil.rmtree(processed_dir, ignore_errors=True)
+    processed_dir.parent.mkdir(parents=True, exist_ok=True)
+    if raw_dir.exists():
+        shutil.copytree(raw_dir, processed_dir)
+    else:
+        processed_dir.mkdir(parents=True, exist_ok=True)
+
+
 def write_topic_summary(
     output_root: Path,
     topic: str,
@@ -468,6 +486,22 @@ def build_l2_keywords_value(base_query: str, topic: str, override: Dict[str, Any
             push(rendered)
 
     return ",".join(queries)
+
+
+def build_l2_keyword_batches(base_query: str, topic: str, override: Dict[str, Any]) -> List[str]:
+    raw_keywords = build_l2_keywords_value(base_query=base_query, topic=topic, override=override)
+    parts = [item.strip() for item in raw_keywords.split(",") if item.strip()]
+    if not parts:
+        return []
+    if bool(override.get("l2_single_session_batches", False)):
+        return [",".join(parts)]
+    batch_size = int(override.get("l2_query_batch_size", 0) or 0)
+    if batch_size <= 0:
+        return [",".join(parts)]
+    return [
+        ",".join(parts[idx: idx + batch_size])
+        for idx in range(0, len(parts), batch_size)
+    ]
 
 
 def build_paper_people_command(
@@ -1276,10 +1310,13 @@ def l2_collect_media_urls(rec: Dict[str, Any]) -> List[str]:
         "images",
         "image_urls",
         "image_list",
+        "note_download_url",
         "pics",
         "pic_urls",
         "photos",
         "photo_urls",
+        "cover_url",
+        "video_cover",
         "video_url",
         "video_urls",
         "videos",
@@ -1288,6 +1325,68 @@ def l2_collect_media_urls(rec: Dict[str, Any]) -> List[str]:
     for key in candidate_keys:
         add_media_value(rec.get(key))
     return media_urls
+
+
+def l2_collect_video_urls(rec: Dict[str, Any]) -> List[str]:
+    video_urls: List[str] = []
+
+    def add_video_value(value: Any) -> None:
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return
+            if text.startswith("[") and text.endswith("]"):
+                try:
+                    parsed = json.loads(text)
+                except Exception:
+                    parsed = None
+                if isinstance(parsed, list):
+                    for item in parsed:
+                        add_video_value(item)
+                    return
+            parts = [part.strip() for part in re.split(r"[\r\n,]+", text) if part.strip()]
+            if len(parts) > 1:
+                for part in parts:
+                    add_video_value(part)
+                return
+            if text not in video_urls:
+                video_urls.append(text)
+            return
+
+        if isinstance(value, list):
+            for item in value:
+                add_video_value(item)
+            return
+
+        if isinstance(value, dict):
+            for nested_key in ("url", "src", "video_url"):
+                nested_value = value.get(nested_key)
+                if nested_value:
+                    add_video_value(nested_value)
+
+    for key in ("video_download_url", "video_addr", "video_url", "video_urls", "videos"):
+        add_video_value(rec.get(key))
+    return video_urls
+
+
+def l2_media_type(rec: Dict[str, Any]) -> str:
+    note_type = str(rec.get("note_type", "")).strip().lower()
+    if note_type:
+        if "视频" in note_type or note_type == "video":
+            return "video"
+        if "图" in note_type or note_type in {"normal", "image", "image_text", "text"}:
+            return "image_text"
+
+    note_images = str(rec.get("note_download_url", "")).strip()
+    if note_images:
+        return "image_text"
+
+    if l2_collect_video_urls(rec):
+        return "video"
+
+    if l2_collect_media_urls(rec):
+        return "image_text"
+    return "unknown"
 
 
 def l2_content_dedup_tokens(rec: Dict[str, Any]) -> Tuple[str, str, str]:
@@ -1519,12 +1618,17 @@ def build_l2_article_payload(
 ) -> Dict[str, Any]:
     full_text = l2_content_text(content_rec)
     media_urls = l2_collect_media_urls(content_rec)
+    video_urls = l2_collect_video_urls(content_rec)
+    media_type = l2_media_type(content_rec)
     payload: Dict[str, Any] = {
         "id": l2_content_id(content_rec) or dedup_key_from_record(content_rec),
         "title": l2_content_title(content_rec),
         "topic": topic,
         "url": l2_content_url(content_rec),
         "source": source,
+        "platform": platform,
+        "mediaType": media_type,
+        "isVideo": media_type == "video",
         "publishedDate": l2_published_date(content_rec),
         "crawledAt": l2_crawled_at(content_rec),
         "fetchMode": f"self_media_{platform}",
@@ -1532,6 +1636,7 @@ def build_l2_article_payload(
         "fullContent": {
             "fullText": full_text,
             "images": media_urls,
+            "videos": video_urls,
             "author": l2_author_name(content_rec),
             "publishedAt": l2_published_date(content_rec),
             "comments": comments,
@@ -1769,8 +1874,13 @@ def normalize_l2_output_to_article_dirs(
         (article_dir / "article.md").write_text(build_l2_article_markdown_v2(payload), encoding="utf-8")
         (article_dir / "comments.json").write_text(json.dumps(comments, ensure_ascii=False, indent=2), encoding="utf-8")
         images = payload.get("fullContent", {}).get("images", []) if isinstance(payload.get("fullContent"), dict) else []
+        videos = payload.get("fullContent", {}).get("videos", []) if isinstance(payload.get("fullContent"), dict) else []
         (article_dir / "images.txt").write_text(
             "\n".join(item for item in images if isinstance(item, str)),
+            encoding="utf-8",
+        )
+        (article_dir / "videos.txt").write_text(
+            "\n".join(item for item in videos if isinstance(item, str)),
             encoding="utf-8",
         )
         written += 1
@@ -1871,10 +1981,21 @@ def apply_semantic_filter_to_l2_output(
         print("[L2 semantic filter] no content/comment files to process")
 
 
-def run_and_echo(cmd: List[str], cwd: Optional[str]) -> Tuple[int, str]:
+def run_and_echo(cmd: List[str], cwd: Optional[str], interactive: bool = False) -> Tuple[int, str]:
+    env = os.environ.copy()
+    env.setdefault("PYTHONUTF8", "1")
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    if interactive:
+        res = subprocess.run(
+            cmd,
+            cwd=cwd,
+            env=env,
+        )
+        return res.returncode, ""
     res = subprocess.run(
         cmd,
         cwd=cwd,
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -1914,6 +2035,10 @@ def is_l2_empty_window_output(output: str) -> bool:
     return any(marker in text for marker in markers) or any(marker in lowered for marker in ("no content", "empty cards"))
 
 def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="Multi-source crawler router with source classification")
     parser.add_argument("--params-file", default="", help="JSON file for run parameters")
     parser.add_argument("--query", default="", help="search query")
@@ -2187,9 +2312,18 @@ def main() -> int:
                 window_query = augment_query_by_window(args.query, window_start, window_end)
                 continuous_mode = args.continuous or (window_start is not None and window_end is not None)
                 l1_seen_urls_file = ""
+                current_l2_raw_path = ""
+                current_l2_processed_path = ""
 
                 if route == "l1":
                     l1_seen_urls_file = build_l1_seen_urls_file(out_root, args.topic, category, source, window_label)
+                elif route == "l2":
+                    current_l2_raw_dir = build_l2_raw_dir(source_output_dir, window_label)
+                    current_l2_processed_dir = build_l2_processed_dir(source_output_dir, window_label)
+                    current_l2_raw_dir.mkdir(parents=True, exist_ok=True)
+                    current_l2_processed_dir.parent.mkdir(parents=True, exist_ok=True)
+                    current_l2_raw_path = str(current_l2_raw_dir.resolve())
+                    current_l2_processed_path = str(current_l2_processed_dir.resolve())
 
                 if route == "l2" and not args.dry_run:
                     apply_l2_window_to_mediacrawler_config(
@@ -2203,10 +2337,11 @@ def main() -> int:
                         override=override,
                     )
 
-                attempt = 0
+                attempt = 1
                 source_done = False
                 last_achieved = -1
                 idle_rounds = 0
+                keyword_batch_idx = 0
                 base_l1_limit = int(override.get("limit", args.limit))
                 base_l1_fetch_rounds = int(override.get("max_fetch_rounds", args.l1_max_fetch_rounds))
                 l2_page_size = estimate_l2_page_size(platform)
@@ -2223,9 +2358,19 @@ def main() -> int:
                     base_l1_fetch_rounds = max(base_l1_fetch_rounds, 80)
 
                 single_pass_l2_window = route == "l2" and window_start is not None and window_end is not None
+                l2_keyword_batches = (
+                    build_l2_keyword_batches(
+                        base_query=window_query,
+                        topic=args.topic,
+                        override=override,
+                    )
+                    if route == "l2"
+                    else []
+                )
+                if route == "l2" and not l2_keyword_batches:
+                    l2_keyword_batches = [build_l2_keywords_value(base_query=window_query, topic=args.topic, override=override)]
 
                 while not source_done:
-                    attempt += 1
                     source_result["attempts"] = attempt
                     run_cmd = list(cmd)
 
@@ -2265,15 +2410,18 @@ def main() -> int:
                         run_cmd = set_cli_arg(run_cmd, "--query", window_query)
                         run_cmd = set_cli_arg(run_cmd, "--topic", args.topic)
                     else:
+                        current_keywords = l2_keyword_batches[min(keyword_batch_idx, len(l2_keyword_batches) - 1)]
                         run_cmd = set_cli_arg(
                             run_cmd,
                             "--keywords",
-                            build_l2_keywords_value(
-                                base_query=window_query,
-                                topic=args.topic,
-                                override=override,
-                            ),
+                            current_keywords,
                         )
+                        if current_l2_raw_path:
+                            run_cmd = set_cli_arg(
+                                run_cmd,
+                                "--save_data_path",
+                                current_l2_raw_path,
+                            )
 
                     if continuous_mode and route == "l1":
                         dynamic_limit = max(1, base_l1_limit) * attempt
@@ -2298,7 +2446,15 @@ def main() -> int:
                         f"route={route.upper()}{(':'+platform) if platform else ''} "
                         f"window={window_idx}/{len(windows)}({window_label}) attempt={attempt}"
                     )
-                    print("output:", str(source_output_dir.resolve()))
+                    if route == "l2":
+                        print(
+                            f"keyword-batch: {keyword_batch_idx + 1}/{max(1, len(l2_keyword_batches))}"
+                        )
+                    if route == "l2" and current_l2_raw_path:
+                        print("output(raw):", current_l2_raw_path)
+                        print("output(processed):", current_l2_processed_path)
+                    else:
+                        print("output:", str(source_output_dir.resolve()))
                     print("cmd:", " ".join(run_cmd))
                     if cwd:
                         print("cwd:", cwd)
@@ -2310,26 +2466,33 @@ def main() -> int:
                         source_done = True
                         continue
 
-                    code, combined_output = run_and_echo(run_cmd, cwd=cwd)
+                    interactive_verification = route == "l2" and bool(override.get("l2_interactive_verification", False))
+                    code, combined_output = run_and_echo(run_cmd, cwd=cwd, interactive=interactive_verification)
                     if code == 0:
                         source_output_root = str((out_root / sanitize_path_part(args.topic)).resolve())
                         source_output_subdir = str(Path(category) / sanitize_path_part(source))
                         achieved = 0
                         if route == "l2":
-                            dedup_l2_content_only(l2_save_path)
-                            apply_crop_tags_to_l2_output(l2_save_path, query=window_query, topic=args.topic)
+                            if not current_l2_raw_path or not current_l2_processed_path:
+                                raise RuntimeError(f"missing L2 window paths for source={source} window={window_label}")
+                            refresh_l2_processed_dir(
+                                Path(current_l2_raw_path),
+                                Path(current_l2_processed_path),
+                            )
+                            dedup_l2_content_only(current_l2_processed_path)
+                            apply_crop_tags_to_l2_output(current_l2_processed_path, query=window_query, topic=args.topic)
                             if bool(override.get("self_media_require_crop_relevance", False)):
                                 crop_targets = detect_crop_targets(query=window_query, topic=args.topic)
                                 if crop_targets:
                                     apply_crop_relevance_filter_to_l2_output(
-                                        l2_save_path,
+                                        current_l2_processed_path,
                                         crop_targets=crop_targets,
                                     )
                             raw_exclude_keywords = override.get("self_media_exclude_keywords", [])
                             exclude_keywords = [str(item).strip() for item in raw_exclude_keywords if str(item).strip()] if isinstance(raw_exclude_keywords, list) else []
                             if exclude_keywords:
                                 apply_exclude_keyword_filter_to_l2_output(
-                                    l2_save_path,
+                                    current_l2_processed_path,
                                     exclude_keywords=exclude_keywords,
                                     keep_unmatched=False,
                                 )
@@ -2337,30 +2500,27 @@ def main() -> int:
                             self_media_tags = [str(item).strip() for item in raw_self_media_tags if str(item).strip()] if isinstance(raw_self_media_tags, list) else []
                             if self_media_tags:
                                 apply_self_media_tag_filter_to_l2_output(
-                                    l2_save_path,
+                                    current_l2_processed_path,
                                     tag_keywords=self_media_tags,
                                     match_mode=str(override.get("self_media_tag_match_mode", "any")).strip().lower() or "any",
                                     keep_unmatched=bool(override.get("self_media_keep_unmatched", False)),
                                 )
                             if semantic_filter_cfg.get("enabled"):
                                 apply_semantic_filter_to_l2_output(
-                                    l2_save_path,
+                                    current_l2_processed_path,
                                     topic=args.topic,
                                     query=window_query,
                                     source=source,
                                     semantic_cfg=semantic_filter_cfg,
                                 )
                             normalize_l2_output_to_article_dirs(
-                                l2_save_path,
+                                current_l2_processed_path,
                                 topic=args.topic,
                                 source=source,
                                 platform=platform,
                                 require_semantic_filter=bool(semantic_filter_cfg.get("enabled")),
                             )
-                            achieved = count_l2_final_content_records(
-                                l2_save_path,
-                                require_semantic_filter=bool(semantic_filter_cfg.get("enabled")),
-                            )
+                            achieved = count_l1_dedup_content_records(source_output_dir / "processed")
                         else:
                             overview_records, _, _, _, _ = load_existing_overview(
                                 args.topic,
@@ -2461,18 +2621,43 @@ def main() -> int:
                                     f"reached limit, achieved={achieved}, required={required}"
                                 )
                                 continue
+                            if route == "l2" and keyword_batch_idx + 1 < len(l2_keyword_batches):
+                                keyword_batch_idx += 1
+                                print(
+                                    f"[{idx}/{total}] advance keyword-batch: "
+                                    f"{keyword_batch_idx + 1}/{len(l2_keyword_batches)}, achieved={achieved}, required={required}"
+                                )
+                                continue
                             print(
                                 f"[{idx}/{total}] continue window={window_label}: "
                                 f"not yet at limit, achieved={achieved}, required={required}"
                             )
                     else:
+                        if route == "l1" and code == 4:
+                            source_output_root = str((out_root / sanitize_path_part(args.topic)).resolve())
+                            source_output_subdir = str(Path(category) / sanitize_path_part(source))
+                            achieved = count_l1_dedup_content_records(source_output_dir)
+                            summary_path = write_source_summary(
+                                args.topic,
+                                output_root=source_output_root,
+                                output_subdir=source_output_subdir,
+                                article_count=achieved,
+                            )
+                            source_result["achieved"] = achieved
+                            source_result["summaryPath"] = str(summary_path)
+                            source_result["status"] = "partial"
+                            source_result["message"] = f"exhausted source without new content: {window_label}, achieved={achieved}"
+                            source_result["exitCode"] = 0
+                            print(
+                                f"[{idx}/{total}] stop window={window_label}: "
+                                f"L1 source exhausted without new content, achieved={achieved}"
+                            )
+                            source_done = True
+                            continue
                         if route == "l2" and is_l2_empty_window_output(combined_output):
                             source_output_root = str((out_root / sanitize_path_part(args.topic)).resolve())
                             source_output_subdir = str(Path(category) / sanitize_path_part(source))
-                            achieved = count_l2_final_content_records(
-                                l2_save_path,
-                                require_semantic_filter=bool(semantic_filter_cfg.get("enabled")),
-                            )
+                            achieved = count_l1_dedup_content_records(source_output_dir / "processed")
                             summary_path = write_source_summary(
                                 args.topic,
                                 output_root=source_output_root,
@@ -2491,6 +2676,16 @@ def main() -> int:
                         source_result["status"] = "failed"
                         source_result["message"] = f"run failed, exit={code}"
                         source_result["exitCode"] = code
+                        if route == "l2" and keyword_batch_idx + 1 < len(l2_keyword_batches):
+                            keyword_batch_idx += 1
+                            source_result["status"] = "pending"
+                            source_result["message"] = ""
+                            source_result["exitCode"] = 0
+                            print(
+                                f"[{idx}/{total}] skip failed keyword-batch and continue: "
+                                f"{keyword_batch_idx + 1}/{len(l2_keyword_batches)}"
+                            )
+                            continue
 
                     if args.max_attempts_per_source > 0 and attempt >= args.max_attempts_per_source:
                         failed += 1
@@ -2505,6 +2700,8 @@ def main() -> int:
 
                     sleep_sec = args.continuous_sleep_sec if continuous_mode else max(1, args.retry_interval_sec)
                     time.sleep(max(1, sleep_sec))
+                    attempt += 1
+                    keyword_batch_idx = 0
 
                 if not source_success:
                     break

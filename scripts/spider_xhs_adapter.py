@@ -246,7 +246,11 @@ def fetch_note_detail(api: XHS_Apis, note_url: str, cookies: str) -> Dict:
 def fetch_note_comments(api: XHS_Apis, note_url: str, cookies: str, limit: int) -> List[Dict]:
     if int(limit) <= 0:
         return []
-    success, msg, comments = api.get_note_all_comment(note_url, cookies)
+    try:
+        success, msg, comments = api.get_note_all_comment(note_url, cookies)
+    except Exception as exc:
+        print(f"[Spider_XHS] comment fetch failed for note={note_url}: {exc}", file=sys.stderr)
+        return []
     if not success:
         print(f"[Spider_XHS] comment fetch failed for note={note_url}: {msg}", file=sys.stderr)
         return []
