@@ -1902,6 +1902,7 @@ def run(args) -> int:
             page = 1
             page_limit = max(1, args.max_fetch_rounds)
             traversed_without_new = True
+            stagnant_rounds = 0
             while existing_count + len(articles) < target_count and page <= page_limit:
                 remaining = target_count - existing_count - len(articles)
                 # web_fetch 单次有限制：超过上限时自动分轮补抓直到达到目标或无新结果。
@@ -1928,17 +1929,25 @@ def run(args) -> int:
                     new_urls.append(u)
 
                 if detected_total_pages > 0:
-                    page_limit = max(page_limit, detected_total_pages)
+                    page_limit = min(page_limit, max(1, detected_total_pages))
 
                 limit_label = "ALL" if detected_total_pages <= 0 else int(page_limit)
                 print(f"[discover] {site} page={page}/{limit_label}: new={len(new_urls)}")
                 if not new_urls:
+                    stagnant_rounds += 1
+                    if stagnant_rounds >= max(1, args.max_stagnant_rounds):
+                        print(
+                            f"[discover] {site}: 连续 {stagnant_rounds} 轮无新增URL，"
+                            "停止该来源"
+                        )
+                        break
                     if page >= page_limit:
                         print(f"[discover] {site}: 已遍历完搜索页且无新增URL，停止该来源")
                         break
                     page += 1
                     continue
                 traversed_without_new = False
+                stagnant_rounds = 0
 
                 for u in new_urls:
                     if existing_count + len(articles) >= target_count:
