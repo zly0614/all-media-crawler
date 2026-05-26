@@ -68,18 +68,64 @@ def sanitize_path_part(name: str) -> str:
     return cleaned or "unknown"
 
 
-def write_multi_topics_summary(output_root: str, topic_results: List[Dict[str, Any]]) -> Path | None:
+def scan_topic_results_from_output(output_root: str) -> List[Dict[str, Any]]:
+    if not output_root:
+        return []
+    root = Path(output_root)
+    if not root.exists():
+        return []
+
+    topic_results: List[Dict[str, Any]] = []
+    for child in sorted(root.iterdir(), key=lambda p: p.name):
+        if not child.is_dir():
+            continue
+        summary_path = child / "topic-summary.json"
+        if not summary_path.exists():
+            continue
+        try:
+            payload = json.loads(summary_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        succeeded = int(payload.get("succeeded", 0) or 0)
+        failed = int(payload.get("failed", 0) or 0)
+        status = "failed"
+        if succeeded > 0 and failed == 0:
+            status = "succeeded"
+        elif succeeded > 0:
+            status = "partial"
+        topic_results.append(
+            {
+                "topic": str(payload.get("topic", child.name)).strip() or child.name,
+                "status": status,
+                "exitCode": 0 if status != "failed" else 2,
+                "topicPath": str(child.resolve()),
+                "topicSummaryPath": str(summary_path.resolve()),
+                "message": f"directory summary: succeeded={succeeded}, failed={failed}",
+                "sourceCount": int(payload.get("sourceCount", 0) or 0),
+                "succeededSources": succeeded,
+                "failedSources": failed,
+            }
+        )
+    return topic_results
+
+
+def write_multi_topics_summary(output_root: str, topic_results: List[Dict[str, Any]] | None = None) -> Path | None:
     if not output_root:
         return None
     root = Path(output_root)
     root.mkdir(parents=True, exist_ok=True)
     summary_path = root / "multi-topics-summary.json"
+    scanned_results = scan_topic_results_from_output(output_root)
+    effective_results = scanned_results or list(topic_results or [])
     summary = {
         "updatedAt": datetime.now().isoformat(timespec="seconds"),
-        "topicCount": len(topic_results),
-        "failedTopics": sum(1 for item in topic_results if item.get("status") == "failed"),
-        "succeededTopics": sum(1 for item in topic_results if item.get("status") == "succeeded"),
-        "topics": topic_results,
+        "topicCount": len(effective_results),
+        "failedTopics": sum(1 for item in effective_results if item.get("status") == "failed"),
+        "succeededTopics": sum(1 for item in effective_results if item.get("status") == "succeeded"),
+        "partialTopics": sum(1 for item in effective_results if item.get("status") == "partial"),
+        "topics": effective_results,
     }
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     return summary_path
