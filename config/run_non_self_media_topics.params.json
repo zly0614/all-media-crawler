@@ -1,0 +1,21 @@
+{
+  "topics_file": "config/topics.txt",
+  "sources": "sohu.com,people.com.cn,paper.people.com.cn,farmer.com.cn,chinanews.com.cn,news.cn,cctv.com",
+  "source_config": "config/source-config.json",
+  "output_root": "output",
+  "continue_on_error": true,
+  "continuous": true,
+  "required_per_source": 10,
+  "limit": 500,
+  "per_site_limit": 500,
+  "l1_web_fetch_limit": 20,
+  "l1_max_fetch_rounds": 12,
+  "l1_max_stagnant_rounds": 2,
+  "l1_candidate_multiplier": 2,
+  "timeout": 30,
+  "delay_ms": 900,
+  "window_start_date": "",
+  "window_end_date": "",
+  "window_size_days": 7,
+  "sleep_sec": 1
+}

@@ -14,7 +14,7 @@ from typing import Any, Dict, List
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
-DEFAULT_PARAMS_FILE = ROOT_DIR / "config" / "run_by_source.params.json"
+DEFAULT_PARAMS_FILE = ROOT_DIR / "config" / "run_non_self_media_topics.params.json"
 DEFAULT_TOPICS_FILE = ROOT_DIR / "config" / "topics.txt"
 
 
@@ -139,8 +139,9 @@ def build_command(resolved: Dict[str, Any], topic: str) -> List[str]:
         topic,
         "--output-root",
         str(resolved["output_root"]),
-        "--continue-on-error",
     ]
+    if resolved.get("continue_on_error", True):
+        cmd.append("--continue-on-error")
     if str(resolved.get("sources", "") or "").strip():
         cmd.extend(["--sources", str(resolved["sources"]).strip()])
     if str(resolved.get("source_config", "") or "").strip():
@@ -158,8 +159,8 @@ def main() -> int:
     parser.add_argument("--sources", default="", help="optional override sources")
     parser.add_argument("--output-root", default="", help="optional override output root")
     parser.add_argument("--source-config", default="", help="optional override source config")
-    parser.add_argument("--sleep-sec", type=int, default=1, help="sleep between topics")
-    parser.add_argument("--continue-on-error", action="store_true", help="continue remaining topics if one topic fails")
+    parser.add_argument("--sleep-sec", type=int, default=None, help="sleep between topics")
+    parser.add_argument("--continue-on-error", action="store_true", default=None, help="continue remaining topics if one topic fails")
     parser.add_argument("--dry-run", action="store_true", help="print commands only")
     parser.add_argument(
         "--rebuild-summary-only",
@@ -175,6 +176,8 @@ def main() -> int:
         "sources": resolve_value(args.sources, params, "sources", ""),
         "output_root": resolve_value(args.output_root, params, "output_root", "output"),
         "source_config": resolve_value(args.source_config, params, "source_config", "config/source-config.json"),
+        "continue_on_error": bool(resolve_value(args.continue_on_error, params, "continue_on_error", True)),
+        "sleep_sec": int(resolve_value(args.sleep_sec, params, "sleep_sec", 1)),
         "dry_run": bool(args.dry_run),
     }
 
@@ -237,8 +240,8 @@ def main() -> int:
         if summary_path:
             print(f"[topics] summary updated: {summary_path}")
 
-        if idx < total and args.sleep_sec > 0:
-            time.sleep(args.sleep_sec)
+        if idx < total and resolved["sleep_sec"] > 0:
+            time.sleep(resolved["sleep_sec"])
 
     print("\nAll topics finished")
     print(f"Total topics: {total}")
