@@ -26,7 +26,13 @@ if str(SPIDER_XHS_DIR) not in sys.path:
     sys.path.insert(0, str(SPIDER_XHS_DIR))
 
 from apis.xhs_pc_apis import XHS_Apis  # type: ignore  # noqa: E402
+import apis.xhs_pc_apis as xhs_pc_apis  # type: ignore  # noqa: E402
+import xhs_utils.http_util as xhs_http_util  # type: ignore  # noqa: E402
 from xhs_utils.data_util import handle_comment_info, handle_note_info  # type: ignore  # noqa: E402
+
+
+AUTH_INVALID_EXIT_CODE = 9
+AUTH_INVALID_MARKER = "[Spider_XHS][AUTH] COOKIE_INVALID"
 
 
 def parse_args() -> argparse.Namespace:
@@ -39,6 +45,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--save_data_path", required=True)
     parser.add_argument("--cookies", required=True)
     parser.add_argument("--sleep-sec", type=float, default=0.0)
+    parser.add_argument("--request-timeout", type=float, default=0.0)
     parser.add_argument("--sort-type-choice", type=int, default=0)
     parser.add_argument("--note-type", type=int, default=0)
     parser.add_argument("--note-time", type=int, default=0)
@@ -53,6 +60,14 @@ def split_keywords(raw: str) -> List[str]:
 
 def ensure_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
+
+
+def configure_request_timeout(timeout_sec: float) -> None:
+    value = float(timeout_sec or 0)
+    if value <= 0:
+        return
+    xhs_http_util.REQUEST_TIMEOUT = value
+    xhs_pc_apis.REQUEST_TIMEOUT = value
 
 
 def write_jsonl(path: Path, records: Sequence[Dict]) -> None:
@@ -86,6 +101,14 @@ def build_note_url(item: Dict) -> str:
     if note_id and xsec_token:
         return f"https://www.xiaohongshu.com/explore/{note_id}?xsec_token={xsec_token}"
     return ""
+
+
+def extract_note_id_from_url(note_url: str) -> str:
+    raw = str(note_url or "").strip()
+    if not raw:
+        return ""
+    match = re.search(r"/explore/([^/?#]+)", raw)
+    return str(match.group(1)).strip() if match else ""
 
 
 def normalize_text(value: str) -> str:
@@ -255,9 +278,14 @@ def fetch_note_comments(api: XHS_Apis, note_url: str, cookies: str, limit: int) 
         print(f"[Spider_XHS] comment fetch failed for note={note_url}: {msg}", file=sys.stderr)
         return []
     normalized: List[Dict] = []
+    note_id = extract_note_id_from_url(note_url)
     for item in comments[: max(0, int(limit))]:
         if not isinstance(item, dict):
             continue
+        if note_id and "note_id" not in item:
+            item["note_id"] = note_id
+        if note_url and "note_url" not in item:
+            item["note_url"] = note_url
         try:
             rec = handle_comment_info(item)
         except Exception:
@@ -265,6 +293,30 @@ def fetch_note_comments(api: XHS_Apis, note_url: str, cookies: str, limit: int) 
         rec["crawl_time"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         normalized.append(rec)
     return normalized
+
+
+def check_cookie_valid(api: XHS_Apis, cookies: str) -> Tuple[bool, str]:
+    checks = [
+        ("selfinfo_v2", api.get_user_self_info2),
+        ("selfinfo_v1", api.get_user_self_info),
+    ]
+    errors: List[str] = []
+    for name, func in checks:
+        try:
+            success, msg, res_json = func(cookies)
+        except Exception as exc:
+            errors.append(f"{name}: {exc}")
+            continue
+        if success:
+            data = (res_json or {}).get("data")
+            if isinstance(data, dict) and data:
+                return True, ""
+            errors.append(f"{name}: empty data")
+            continue
+        rendered = str(msg or "").strip() or "unknown error"
+        errors.append(f"{name}: {rendered}")
+    reason = " | ".join(errors) if errors else "login state check failed"
+    return False, reason
 
 
 def main() -> int:
@@ -279,6 +331,7 @@ def main() -> int:
 
     save_dir = Path(args.save_data_path).resolve()
     ensure_dir(save_dir)
+    configure_request_timeout(args.request_timeout)
     content_path = save_dir / "search_contents.jsonl"
     comments_path = save_dir / "search_comments.jsonl"
     existing_contents = load_jsonl(content_path)
@@ -290,6 +343,15 @@ def main() -> int:
     }
 
     api = XHS_Apis()
+    cookie_ok, cookie_reason = check_cookie_valid(api, args.cookies)
+    if not cookie_ok:
+        print(
+            f"{AUTH_INVALID_MARKER}: {cookie_reason}. "
+            "Please login to Xiaohongshu manually and provide a fresh cookie.",
+            file=sys.stderr,
+        )
+        return AUTH_INVALID_EXIT_CODE
+
     note_pairs = collect_search_urls(
         api=api,
         keywords=keywords,

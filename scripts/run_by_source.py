@@ -342,9 +342,21 @@ def build_l2_command(
         topic=args.topic,
         override=override,
     )
-    max_notes_count = str(override.get("limit", args.limit))
-    max_comments_count_singlenotes = str(override.get("l2_max_comments_count_singlenotes", 20))
-    sleep_sec = str(override.get("l2_sleep_sec", 0)).strip() or "0"
+    cli_max_notes = getattr(args, "l2_max_notes_count", None)
+    if cli_max_notes is None:
+        max_notes_count = str(override.get("limit", args.limit))
+    else:
+        max_notes_count = str(cli_max_notes)
+    cli_comments_limit = getattr(args, "l2_max_comments_count_singlenotes", None)
+    if cli_comments_limit is None:
+        max_comments_count_singlenotes = str(override.get("l2_max_comments_count_singlenotes", 20))
+    else:
+        max_comments_count_singlenotes = str(cli_comments_limit)
+    cli_sleep_sec = getattr(args, "l2_sleep_sec", None)
+    if cli_sleep_sec is None:
+        sleep_sec = str(override.get("l2_sleep_sec", 0)).strip() or "0"
+    else:
+        sleep_sec = str(cli_sleep_sec).strip() or "0"
 
     l2_entry = Path(args.l2_project_path or (ROOT_DIR / "reference" / "workflow-complex" / "scripts" / "MediaCrawler"))
     spider_xhs_adapter = ROOT_DIR / "scripts" / "spider_xhs_adapter.py"
@@ -437,9 +449,15 @@ def build_l2_command(
         if cookie_text:
             cmd.extend(["--cookies", cookie_text])
 
+    extra_args: List[str] = []
     extra = override.get("l2_extra_args", [])
     if isinstance(extra, list):
-        cmd.extend([str(x) for x in extra])
+        extra_args.extend([str(x) for x in extra])
+    cli_extra_args = getattr(args, "l2_extra_arg", None)
+    if isinstance(cli_extra_args, list):
+        extra_args.extend([str(x) for x in cli_extra_args if str(x).strip()])
+    if extra_args:
+        cmd.extend(extra_args)
     return cmd, str(save_path.resolve())
 
 
@@ -2072,6 +2090,30 @@ def main() -> int:
     parser.add_argument("--l2-cookie", default="", help="external cookie string for self_media/L2 sources")
     parser.add_argument("--l2-cookie-file", default="", help="external cookie file path for self_media/L2 sources")
     parser.add_argument("--l2-cookie-env", default="", help="environment variable name that stores cookie text for self_media/L2 sources")
+    parser.add_argument(
+        "--l2-max-notes-count",
+        type=int,
+        default=None,
+        help="override L2 max notes count regardless of source-config limit",
+    )
+    parser.add_argument(
+        "--l2-max-comments-count-singlenotes",
+        type=int,
+        default=None,
+        help="override L2 max comments fetched per single note; use 0 to disable comment fetching",
+    )
+    parser.add_argument(
+        "--l2-sleep-sec",
+        type=float,
+        default=None,
+        help="override L2 per-note sleep seconds; use a larger value when comment crawling needs a slower pace",
+    )
+    parser.add_argument(
+        "--l2-extra-arg",
+        action="append",
+        default=None,
+        help="append one extra raw argument to the underlying L2 crawler command; repeat for multiple values",
+    )
     parser.add_argument("--disable-semantic-filter", action="store_true", help="disable semantic filtering for this run")
     parser.add_argument("--max-attempts-per-source", type=int, default=10, help="hard cap attempts per source (default: 10, 0 = no cap)")
     parser.add_argument("--retry-interval-sec", type=int, default=3, help="retry interval in non-continuous mode")
@@ -2432,7 +2474,11 @@ def main() -> int:
                         dynamic_l2_pages = max(1, base_l2_pages)
                         if attempt > 1:
                             dynamic_l2_pages += max(1, l2_page_growth_step) * (attempt - 1)
-                        dynamic_l2_limit = max(1, dynamic_l2_pages) * max(1, l2_page_size)
+                        cli_l2_limit = getattr(args, "l2_max_notes_count", None)
+                        if cli_l2_limit is None:
+                            dynamic_l2_limit = max(1, dynamic_l2_pages) * max(1, l2_page_size)
+                        else:
+                            dynamic_l2_limit = max(1, int(cli_l2_limit))
                         run_cmd = set_cli_arg(run_cmd, "--max_notes_count", str(dynamic_l2_limit))
                         if str(platform).strip().lower() == "xhs":
                             page_batch_size = int(override.get("l2_pages_per_attempt", dynamic_l2_pages))
