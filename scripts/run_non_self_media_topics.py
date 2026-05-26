@@ -59,6 +59,16 @@ def resolve_value(cli_value: Any, params: Dict[str, Any], key: str, default: Any
     return default
 
 
+def resolve_topics_file(cli_value: str, params: Dict[str, Any], default: Path) -> str:
+    if cli_value not in (None, ""):
+        return cli_value
+    if default and Path(default).exists():
+        return str(default)
+    if "topics_file" in params and params["topics_file"] not in (None, ""):
+        return str(params["topics_file"])
+    return str(default)
+
+
 def sanitize_path_part(name: str) -> str:
     cleaned = (name or "").strip()
     for ch in ['\\', '/', ':', '*', '?', '"', '<', '>', '|']:
@@ -172,7 +182,7 @@ def main() -> int:
     params = load_params_file(args.params_file)
     resolved = {
         "params_file": Path(args.params_file).resolve(),
-        "topics_file": resolve_value(args.topics_file, params, "topics_file", str(DEFAULT_TOPICS_FILE)),
+        "topics_file": resolve_topics_file(args.topics_file, params, DEFAULT_TOPICS_FILE),
         "sources": resolve_value(args.sources, params, "sources", ""),
         "output_root": resolve_value(args.output_root, params, "output_root", "output"),
         "source_config": resolve_value(args.source_config, params, "source_config", "config/source-config.json"),
