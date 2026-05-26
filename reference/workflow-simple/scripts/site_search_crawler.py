@@ -1808,8 +1808,9 @@ def run(args) -> int:
             print("  跳过: 视频/直播标题")
             return False
 
+        topic_slug = re.sub(r"[^\w\u4e00-\u9fff-]+", "_", topic)[:20]
         art = Article(
-            id=f"{re.sub(r'[^\\w\\u4e00-\\u9fff-]+', '_', topic)[:20]}-{int(time.time()*1000)}-{random.randint(1000,9999)}",
+            id=f"{topic_slug}-{int(time.time()*1000)}-{random.randint(1000,9999)}",
             title=parsed["title"],
             url=url,
             published_date=parsed["published_date"],
