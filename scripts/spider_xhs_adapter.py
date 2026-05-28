@@ -37,13 +37,15 @@ AUTH_INVALID_MARKER = "[Spider_XHS][AUTH] COOKIE_INVALID"
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Adapter that uses Spider_XHS for XHS L2 crawling")
-    parser.add_argument("--keywords", required=True, help="comma-separated search keywords")
+    parser.add_argument("--keywords", default="", help="comma-separated search keywords")
     parser.add_argument("--max_notes_count", type=int, default=20)
     parser.add_argument("--start-page", type=int, default=1)
     parser.add_argument("--max-pages", type=int, default=1)
     parser.add_argument("--max_comments_count_singlenotes", type=int, default=20)
     parser.add_argument("--save_data_path", required=True)
     parser.add_argument("--cookies", required=True)
+    parser.add_argument("--note-urls-file", default="", help="optional jsonl/txt file that contains note urls for comment-only crawling")
+    parser.add_argument("--comments-only", action="store_true", help="skip search/detail and fetch comments only from --note-urls-file")
     parser.add_argument("--sleep-sec", type=float, default=0.0)
     parser.add_argument("--request-timeout", type=float, default=0.0)
     parser.add_argument("--sort-type-choice", type=int, default=0)
@@ -93,6 +95,38 @@ def load_jsonl(path: Path) -> List[Dict]:
     except Exception:
         return []
     return records
+
+
+def load_note_urls(path: Path) -> List[str]:
+    if not path.exists():
+        return []
+    urls: List[str] = []
+    seen: set[str] = set()
+    try:
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            raw = line.strip()
+            if not raw:
+                continue
+            candidate = ""
+            if raw.startswith("{"):
+                try:
+                    payload = json.loads(raw)
+                except Exception:
+                    payload = None
+                if isinstance(payload, dict):
+                    candidate = str(payload.get("note_url", "")).strip() or str(payload.get("url", "")).strip()
+                if not candidate:
+                    match = re.search(r'"(?:note_url|url)"\s*:\s*"([^"]+)"', raw)
+                    if match:
+                        candidate = str(match.group(1)).strip()
+            else:
+                candidate = raw
+            if candidate and candidate not in seen:
+                seen.add(candidate)
+                urls.append(candidate)
+    except Exception:
+        return []
+    return urls
 
 
 def build_note_url(item: Dict) -> str:
@@ -325,7 +359,7 @@ def main() -> int:
         print(f"Spider_XHS repo not found: {SPIDER_XHS_DIR}", file=sys.stderr)
         return 2
     keywords = split_keywords(args.keywords)
-    if not keywords:
+    if not keywords and not args.comments_only:
         print("No keywords provided", file=sys.stderr)
         return 2
 
@@ -352,33 +386,43 @@ def main() -> int:
         )
         return AUTH_INVALID_EXIT_CODE
 
-    note_pairs = collect_search_urls(
-        api=api,
-        keywords=keywords,
-        max_notes_count=args.max_notes_count,
-        start_page=args.start_page,
-        max_pages=args.max_pages,
-        cookies=args.cookies,
-        sleep_sec=args.sleep_sec,
-        sort_type_choice=args.sort_type_choice,
-        note_type=args.note_type,
-        note_time=args.note_time,
-        note_range=args.note_range,
-        pos_distance=args.pos_distance,
-    )
-    note_pairs = [(keyword, note_url) for keyword, note_url in note_pairs if note_url not in existing_urls]
+    note_pairs: List[Tuple[str, str]] = []
+    if args.comments_only:
+        note_urls_file = Path(str(args.note_urls_file or "")).expanduser()
+        if not str(note_urls_file):
+            print("--comments-only requires --note-urls-file", file=sys.stderr)
+            return 2
+        note_urls = load_note_urls(note_urls_file)
+        note_pairs = [("comment_only", note_url) for note_url in note_urls if note_url]
+    else:
+        note_pairs = collect_search_urls(
+            api=api,
+            keywords=keywords,
+            max_notes_count=args.max_notes_count,
+            start_page=args.start_page,
+            max_pages=args.max_pages,
+            cookies=args.cookies,
+            sleep_sec=args.sleep_sec,
+            sort_type_choice=args.sort_type_choice,
+            note_type=args.note_type,
+            note_time=args.note_time,
+            note_range=args.note_range,
+            pos_distance=args.pos_distance,
+        )
+        note_pairs = [(keyword, note_url) for keyword, note_url in note_pairs if note_url not in existing_urls]
 
     content_records: List[Dict] = list(existing_contents)
     comment_records: List[Dict] = list(existing_comments)
     total = len(note_pairs)
     for idx, (keyword, note_url) in enumerate(note_pairs, start=1):
-        try:
-            content = fetch_note_detail(api, note_url, args.cookies)
-            content["source_keyword"] = keyword
-            content_records.append(content)
-        except Exception as exc:
-            print(f"[Spider_XHS] detail failed ({idx}/{total}): {note_url} -> {exc}", file=sys.stderr)
-            continue
+        if not args.comments_only:
+            try:
+                content = fetch_note_detail(api, note_url, args.cookies)
+                content["source_keyword"] = keyword
+                content_records.append(content)
+            except Exception as exc:
+                print(f"[Spider_XHS] detail failed ({idx}/{total}): {note_url} -> {exc}", file=sys.stderr)
+                continue
         comments = fetch_note_comments(api, note_url, args.cookies, args.max_comments_count_singlenotes)
         comment_records.extend(comments)
         if args.sleep_sec > 0:
@@ -399,7 +443,10 @@ def main() -> int:
 
     write_jsonl(save_dir / "search_contents.jsonl", content_records)
     write_jsonl(save_dir / "search_comments.jsonl", comment_records)
-    print(f"[Spider_XHS] Crawled successfully: {len(content_records)} / {max(1, int(args.max_notes_count))}")
+    if args.comments_only:
+        print(f"[Spider_XHS] Comment crawl finished: notes={len(note_pairs)}, comments={len(comment_records)}")
+    else:
+        print(f"[Spider_XHS] Crawled successfully: {len(content_records)} / {max(1, int(args.max_notes_count))}")
     return 0
 
 

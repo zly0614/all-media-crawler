@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
+import re
 import sys
 import tempfile
 from datetime import datetime
@@ -83,6 +85,18 @@ def topic_summary_path(scope: str, topic: str) -> Path:
     return topic_dir(scope, topic) / "topic-summary.json"
 
 
+def self_media_source_dir(topic: str, source: str) -> Path:
+    return topic_dir("self_media", topic) / "self_media" / sanitize_path_part(source)
+
+
+def xhs_raw_window_dir(topic: str, source: str = "xiaohongshu.com") -> Path:
+    return self_media_source_dir(topic, source) / "raw" / "ALL_TIME"
+
+
+def xhs_processed_window_dir(topic: str, source: str = "xiaohongshu.com") -> Path:
+    return self_media_source_dir(topic, source) / "processed" / "ALL_TIME"
+
+
 def load_json(path: Path) -> Dict[str, Any]:
     if not path.exists():
         return {}
@@ -153,6 +167,63 @@ def tail_text(text: str, limit: int) -> str:
     if len(raw) <= limit:
         return raw
     return raw[-limit:]
+
+
+def load_urls_from_jsonl(path: Path, limit: int | None = None) -> List[str]:
+    if not path.exists():
+        return []
+    urls: List[str] = []
+    seen: set[str] = set()
+    try:
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            item = line.strip()
+            if not item:
+                continue
+            try:
+                payload = json.loads(item)
+            except Exception:
+                payload = None
+            url = ""
+            if isinstance(payload, dict):
+                url = str(payload.get("note_url", "")).strip() or str(payload.get("url", "")).strip()
+            if not url:
+                match = re.search(r'"(?:note_url|url)"\s*:\s*"([^"]+)"', item)
+                if match:
+                    url = str(match.group(1)).strip()
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            urls.append(url)
+            if limit is not None and len(urls) >= max(0, int(limit)):
+                break
+    except Exception:
+        return []
+    return urls
+
+
+def sync_xhs_comment_outputs(topic: str, source: str = "xiaohongshu.com") -> None:
+    raw_dir = xhs_raw_window_dir(topic, source)
+    processed_dir = xhs_processed_window_dir(topic, source)
+    raw_comments = raw_dir / "search_comments.jsonl"
+    raw_contents = raw_dir / "search_contents.jsonl"
+    if not raw_comments.exists():
+        return
+    processed_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(raw_comments, processed_dir / "search_comments.jsonl")
+    if raw_contents.exists() and not (processed_dir / "search_contents.jsonl").exists():
+        shutil.copy2(raw_contents, processed_dir / "search_contents.jsonl")
+
+
+def write_note_urls_file(urls: List[str]) -> Path:
+    tmp = tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", delete=False)
+    try:
+        tmp.write("\n".join(urls))
+        if urls:
+            tmp.write("\n")
+        tmp.flush()
+        return Path(tmp.name)
+    finally:
+        tmp.close()
 
 
 def count_jsonl_lines(path: Path) -> int:
@@ -393,6 +464,31 @@ def build_self_media_command(
     return cmd
 
 
+def build_xhs_comment_only_command(
+    topic: str,
+    cookie_file: Path,
+    note_urls_file: Path,
+) -> List[str]:
+    cookie_text = cookie_file.read_text(encoding="utf-8").strip()
+    return [
+        PYTHON_BIN,
+        str(ROOT_DIR / "scripts" / "spider_xhs_adapter.py"),
+        "--comments-only",
+        "--note-urls-file",
+        str(note_urls_file),
+        "--max_comments_count_singlenotes",
+        str(COMMENT_MODE_MAX_COMMENTS_PER_NOTE),
+        "--save_data_path",
+        str(xhs_raw_window_dir(topic).resolve()),
+        "--cookies",
+        cookie_text,
+        "--sleep-sec",
+        str(COMMENT_MODE_SLEEP_SEC),
+        "--request-timeout",
+        str(COMMENT_MODE_REQUEST_TIMEOUT_SEC),
+    ]
+
+
 def build_external_command(topic: str) -> List[str]:
     return [
         PYTHON_BIN,
@@ -470,24 +566,65 @@ async def crawl_self_media(
         raise ValueError("cookie is required for self-media crawling")
 
     temp_path: Optional[Path] = None
+    note_urls_temp_path: Optional[Path] = None
     try:
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", delete=False) as tmp:
             tmp.write(cookie)
             temp_path = Path(tmp.name)
-        result = await run_subprocess(
-            build_self_media_command(
-                topic,
-                source,
-                temp_path,
-                bool(include_comments),
-                max_notes_count=max_notes_count,
-            ),
-        )
+        if source == "xiaohongshu.com" and include_comments:
+            post_result = await run_subprocess(
+                build_self_media_command(
+                    topic,
+                    source,
+                    temp_path,
+                    False,
+                    max_notes_count=max_notes_count,
+                ),
+            )
+            if int(post_result.get("exitCode", 0) or 0) != 0:
+                return build_result("self_media", topic, post_result, source=source)
+            note_urls_file = xhs_raw_window_dir(topic, source) / "search_contents.jsonl"
+            note_urls = load_urls_from_jsonl(note_urls_file, limit=max_notes_count)
+            if not note_urls:
+                return build_result("self_media", topic, post_result, source=source)
+            note_urls_temp_path = write_note_urls_file(note_urls)
+            comment_result = await run_subprocess(
+                build_xhs_comment_only_command(
+                    topic,
+                    temp_path,
+                    note_urls_temp_path,
+                ),
+            )
+            sync_xhs_comment_outputs(topic, source)
+            result = {
+                "exitCode": int(comment_result.get("exitCode", 0) or 0),
+                "stdout": tail_text(str(post_result.get("stdout", "")), STDOUT_TAIL_CHARS // 2)
+                + "\n\n[comment-phase]\n"
+                + str(comment_result.get("stdout", "")),
+                "stderr": tail_text(str(post_result.get("stderr", "")), STDERR_TAIL_CHARS // 2)
+                + "\n\n[comment-phase]\n"
+                + str(comment_result.get("stderr", "")),
+            }
+        else:
+            result = await run_subprocess(
+                build_self_media_command(
+                    topic,
+                    source,
+                    temp_path,
+                    bool(include_comments),
+                    max_notes_count=max_notes_count,
+                ),
+            )
         return build_result("self_media", topic, result, source=source)
     finally:
         if temp_path and temp_path.exists():
             try:
                 temp_path.unlink()
+            except Exception:
+                pass
+        if note_urls_temp_path and note_urls_temp_path.exists():
+            try:
+                note_urls_temp_path.unlink()
             except Exception:
                 pass
 

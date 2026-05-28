@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "all-media-crawler": {
+      "command": "C:\\Users\\diit\\miniconda3\\envs\\test\\python.exe",
+      "args": [
+        "C:\\Users\\diit\\.openclaw\\workspace\\skills\\all-media-crawler\\scripts\\mcp_server.py"
+      ],
+      "env": {
+        "ALL_MEDIA_MCP_OUTPUT_ROOT": "C:\\Users\\diit\\.openclaw\\workspace\\skills\\all-media-crawler\\output\\mcp"
+      }
+    }
+  }
+}

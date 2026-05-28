@@ -1,0 +1,24 @@
+{
+  "douyin.com": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "dy",
+    "l2_lt": "qrcode",
+    "l2_headless": "false",
+    "l2_enable_cdp_mode": "true",
+    "limit": 50,
+    "l2_max_comments_count_singlenotes": 20,
+    "self_media_require_crop_relevance": true
+  },
+  "xiaohongshu.com": {
+    "route": "l2",
+    "category": "self_media",
+    "platform": "xhs",
+    "l2_lt": "qrcode",
+    "l2_headless": "false",
+    "l2_enable_cdp_mode": "true",
+    "limit": 50,
+    "l2_max_comments_count_singlenotes": 20,
+    "self_media_require_crop_relevance": true
+  }
+}
