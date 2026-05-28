@@ -1,0 +1,10 @@
+{
+  "query": "",
+  "topic": "",
+  "sources": "sohu.com,people.com.cn,paper.people.com.cn,farmer.com.cn,chinanews.com.cn,news.cn,cctv.com",
+  "source_config": "config/source-config.json",
+  "output_root": "output",
+  "continue_on_error": true,
+  "required_per_source": 10,
+  "max_workers": 3
+}
