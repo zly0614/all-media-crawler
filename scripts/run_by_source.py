@@ -78,7 +78,6 @@ SOURCE_CATEGORY_MAP = {
     "people.com.cn": "people",
     "news.cn": "news_cn",
     "sohu.com": "sohu",
-    "paper.people.com.cn": "paper_people",
 }
 
 SOURCE_CATEGORY_LABELS = {
@@ -88,6 +87,10 @@ SOURCE_CATEGORY_LABELS = {
     "paper_people": "paper_people",
     "public_sites": "public_sites",
     "self_media": "self_media",
+}
+
+UNSUPPORTED_SOURCES = {
+    "paper.people.com.cn",
 }
 
 
@@ -197,8 +200,6 @@ def resolve_route(source: str, override: Dict[str, Any]) -> Tuple[str, str]:
         return "farmer", ""
     if source == "sohu.com":
         return "sohu", ""
-    if source == "paper.people.com.cn":
-        return "paper_people", ""
     platform = L2_SOURCE_PLATFORM_MAP.get(source, "")
     if platform:
         return "l2", platform
@@ -2135,6 +2136,10 @@ def main() -> int:
     sources = parse_sources(args.sources)
     if not sources:
         print("Invalid --sources")
+        return 1
+    unsupported = [source for source in sources if source in UNSUPPORTED_SOURCES]
+    if unsupported:
+        print(f"Unsupported source(s): {', '.join(unsupported)}")
         return 1
 
     cfg = load_source_config(args.source_config)

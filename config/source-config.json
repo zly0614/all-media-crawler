@@ -6,13 +6,6 @@
     "delay_ms": 1200,
     "limit": 200
   },
-  "paper.people.com.cn": {
-    "route": "paper_people",
-    "category": "paper_people",
-    "timeout": 30,
-    "delay_ms": 900,
-    "limit": 200
-  },
   "news.cn": {
     "route": "news_cn",
     "category": "news_cn",

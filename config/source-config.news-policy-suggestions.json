@@ -1,0 +1,56 @@
+{
+  "people.com.cn": {
+    "policy_status": "allowed",
+    "manual_review_required": false,
+    "robots_crawl_allowed": true,
+    "delay_ms": 120000,
+    "timeout": 45,
+    "policy_recommended_max_pages": 20,
+    "policy_recommended_transport": "requests"
+  },
+  "news.cn": {
+    "policy_status": "allowed",
+    "manual_review_required": false,
+    "robots_crawl_allowed": true,
+    "delay_ms": 1200,
+    "timeout": 45,
+    "policy_recommended_max_pages": 20,
+    "policy_recommended_transport": "requests"
+  },
+  "cctv.com": {
+    "policy_status": "restricted",
+    "manual_review_required": true,
+    "robots_crawl_allowed": true,
+    "delay_ms": 900,
+    "timeout": 30,
+    "policy_recommended_max_pages": 5,
+    "policy_recommended_transport": "manual_review"
+  },
+  "chinanews.com.cn": {
+    "policy_status": "manual_review",
+    "manual_review_required": false,
+    "robots_crawl_allowed": null,
+    "delay_ms": 900,
+    "timeout": 30,
+    "policy_recommended_max_pages": 20,
+    "policy_recommended_transport": "requests"
+  },
+  "farmer.com.cn": {
+    "policy_status": "restricted",
+    "manual_review_required": true,
+    "robots_crawl_allowed": true,
+    "delay_ms": 900,
+    "timeout": 30,
+    "policy_recommended_max_pages": 5,
+    "policy_recommended_transport": "manual_review"
+  },
+  "sohu.com": {
+    "policy_status": "blocked",
+    "manual_review_required": true,
+    "robots_crawl_allowed": false,
+    "delay_ms": 900,
+    "timeout": 30,
+    "policy_recommended_max_pages": 20,
+    "policy_recommended_transport": "skip"
+  }
+}

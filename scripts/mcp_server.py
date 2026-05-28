@@ -28,7 +28,6 @@ EXTERNAL_SOURCE_CONFIG = ROOT_DIR / "config" / "source-config.external.json"
 NEWS_SOURCES = ",".join(
     [
         "people.com.cn",
-        "paper.people.com.cn",
         "news.cn",
         "cctv.com",
         "chinanews.com.cn",
