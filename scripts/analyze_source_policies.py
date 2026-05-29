@@ -253,17 +253,17 @@ def build_baseline_strategy(source: str, current: Dict[str, Any], robots: Robots
     category = str(current.get("category", "")).strip().lower()
     platform = str(current.get("platform", "")).strip().lower()
 
-    compliance_status = "manual_review"
+    compliance_status = "unknown"
     risk_level = "unknown"
-    transport = "manual_review"
+    transport = "requests"
     should_fetch_comments = False
     need_cookie = route == "l2"
     need_proxy = category == "external_sites"
-    manual_review_required = True
+    manual_review_required = False
     crawl_allowed = None
 
     if robots.status_code == 404:
-        compliance_status = "manual_review"
+        compliance_status = "unknown"
         risk_level = "unknown"
         crawl_allowed = None
     elif robots.status_code >= 200 and robots.status_code < 300:
@@ -280,14 +280,17 @@ def build_baseline_strategy(source: str, current: Dict[str, Any], robots: Robots
     elif robots.error:
         compliance_status = "manual_review"
         risk_level = "unknown"
+        manual_review_required = True
+
+    is_news_like_route = route in {"l1", "people", "news_cn", "farmer", "sohu"}
 
     if compliance_status == "blocked":
         transport = "skip"
         manual_review_required = True
     else:
-        if route == "l1":
+        if is_news_like_route:
             transport = "requests"
-            manual_review_required = compliance_status != "allowed"
+            manual_review_required = compliance_status == "restricted"
         elif route == "l2":
             if platform in {"xhs", "dy", "wb", "zhihu", "ks", "bili", "tieba"}:
                 transport = "browser_session"
@@ -298,7 +301,7 @@ def build_baseline_strategy(source: str, current: Dict[str, Any], robots: Robots
             transport = "manual_review"
 
     if robots.status_code == 404:
-        delay_ms = 2000
+        delay_ms = int(current.get("delay_ms", 900) or 900)
     elif crawl_delay is not None:
         delay_ms = int(max(0, float(crawl_delay)) * 1000)
     else:
@@ -338,6 +341,41 @@ def build_baseline_strategy(source: str, current: Dict[str, Any], robots: Robots
             "sitemaps": wildcard.get("sitemaps", []),
         },
     }
+
+
+def apply_manual_source_policy_overrides(source: str, strategy: Dict[str, Any]) -> Dict[str, Any]:
+    adjusted = json.loads(json.dumps(strategy, ensure_ascii=False))
+    recommended = adjusted.get("recommended_strategy", {}) if isinstance(adjusted, dict) else {}
+    overrides = adjusted.get("recommended_overrides", {}) if isinstance(adjusted, dict) else {}
+    notes = adjusted.setdefault("notes", [])
+    if not isinstance(notes, list):
+        notes = []
+        adjusted["notes"] = notes
+
+    if source == "cctv.com":
+        adjusted["reason"] = "robots 对 /news 等主内容目录限制较多，当前通用新闻抓取策略需人工复核后再执行。"
+        recommended["transport"] = "manual_review"
+        recommended["need_human_review"] = True
+        recommended["recommended_max_pages"] = min(int(recommended.get("recommended_max_pages", 20) or 20), 5)
+        overrides["manual_review_required"] = True
+        notes.append("建议后续改为白名单栏目或明确允许目录抓取，不建议直接沿用当前通用搜索抓取。")
+    elif source == "farmer.com.cn":
+        adjusted["reason"] = "robots 禁止带查询参数的路径，当前依赖搜索参数的抓取方式应改为 sitemap、栏目页或其他无参数入口。"
+        recommended["transport"] = "manual_review"
+        recommended["need_human_review"] = True
+        recommended["recommended_max_pages"] = min(int(recommended.get("recommended_max_pages", 20) or 20), 5)
+        overrides["manual_review_required"] = True
+        notes.append("建议改成无 query-string 的入口策略后再恢复自动抓取。")
+    elif source == "sohu.com":
+        adjusted["reason"] = "robots 在 User-agent: * 下直接 Disallow: /，当前来源应默认跳过。"
+        recommended["transport"] = "skip"
+        recommended["need_human_review"] = True
+        overrides["manual_review_required"] = True
+        overrides["robots_crawl_allowed"] = False
+
+    adjusted["recommended_strategy"] = recommended
+    adjusted["recommended_overrides"] = overrides
+    return adjusted
 
 
 def summarize_robots_for_prompt(robots: RobotsFetchResult, parsed: Dict[str, Any]) -> Dict[str, Any]:
@@ -451,6 +489,7 @@ def analyze_source(source: str, current: Dict[str, Any], timeout_sec: int, use_a
         except Exception as exc:
             ai_result = {"notes": [f"AI analysis failed: {exc}"]}
     merged = merge_strategy(baseline, ai_result)
+    merged = apply_manual_source_policy_overrides(source, merged)
     merged["source"] = source
     merged["current_config"] = current
     merged["robots"] = {

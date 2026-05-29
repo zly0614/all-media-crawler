@@ -12,8 +12,6 @@ Route crawler tasks by source.
   scripts/farmer_crawler.py
 - sohu route:
   scripts/sohu_crawler.py
-- paper_people route:
-  scripts/paper_people_crawler.py
 - public_sites route:
   reference/workflow-simple/scripts/site_search_crawler.py
 - self_media route:
@@ -47,7 +45,12 @@ from scripts.content_tagging import (
     annotate_crop_tags_in_output_dir,
     detect_crop_targets,
 )
-from scripts.output_overview import load_existing_overview, write_source_summary
+from scripts.output_overview import (
+    build_topic_source_dir_name,
+    build_topic_summary_file_name,
+    load_existing_overview,
+    write_source_summary,
+)
 from scripts.semantic_filtering import (
     apply_semantic_filter_to_output_dir,
     build_semantic_filter_config,
@@ -84,7 +87,6 @@ SOURCE_CATEGORY_LABELS = {
     "people": "people",
     "news_cn": "news_cn",
     "sohu": "sohu",
-    "paper_people": "paper_people",
     "public_sites": "public_sites",
     "self_media": "self_media",
 }
@@ -187,8 +189,6 @@ def resolve_route(source: str, override: Dict[str, Any]) -> Tuple[str, str]:
         return "farmer", ""
     if forced == "sohu":
         return "sohu", ""
-    if forced == "paper_people":
-        return "paper_people", ""
     if forced == "l1":
         return "l1", ""
 
@@ -221,16 +221,11 @@ def resolve_source_category(source: str, route: str, override: Dict[str, Any]) -
 
 
 def build_classified_output_dir(output_root: Path, topic: str, category: str, source: str) -> Path:
-    return (
-        output_root
-        / sanitize_path_part(topic)
-        / sanitize_path_part(category)
-        / sanitize_path_part(source)
-    )
+    return output_root / build_topic_source_dir_name(topic, source)
 
 
 def build_topic_summary_path(output_root: Path, topic: str) -> Path:
-    return output_root / sanitize_path_part(topic) / "topic-summary.json"
+    return output_root / build_topic_summary_file_name(topic)
 
 
 def build_l2_raw_dir(source_output_dir: Path, window_label: str) -> Path:
@@ -258,12 +253,11 @@ def write_topic_summary(
     success_count: int,
     failed_count: int,
 ) -> Path:
-    topic_dir = output_root / sanitize_path_part(topic)
-    topic_dir.mkdir(parents=True, exist_ok=True)
+    output_root.mkdir(parents=True, exist_ok=True)
     summary_path = build_topic_summary_path(output_root, topic)
     summary = {
         "topic": topic,
-        "topicPath": str(topic_dir.resolve()),
+        "topicPath": str(output_root.resolve()),
         "updatedAt": datetime.now().isoformat(timespec="seconds"),
         "sourceCount": len(source_results),
         "succeeded": int(success_count),
@@ -521,37 +515,6 @@ def build_l2_keyword_batches(base_query: str, topic: str, override: Dict[str, An
         ",".join(parts[idx: idx + batch_size])
         for idx in range(0, len(parts), batch_size)
     ]
-
-
-def build_paper_people_command(
-    args: argparse.Namespace,
-    override: Dict[str, Any],
-    crawler_path: Path,
-    output_root: str = "",
-    output_subdir: str = "",
-) -> List[str]:
-    timeout = str(override.get("timeout", args.timeout))
-    delay_ms = str(override.get("delay_ms", args.delay_ms))
-    limit = str(override.get("limit", 0))
-    cmd = [
-        sys.executable,
-        str(crawler_path),
-        "--query",
-        args.query,
-        "--topic",
-        args.topic,
-        "--timeout",
-        timeout,
-        "--delay-ms",
-        delay_ms,
-        "--limit",
-        limit,
-    ]
-    if output_root:
-        cmd.extend(["--output-root", output_root])
-    if output_subdir:
-        cmd.extend(["--output-subdir", output_subdir])
-    return cmd
 
 
 def build_people_command(
@@ -845,15 +808,10 @@ def apply_l2_runtime_overrides_to_mediacrawler_config(
 
 
 def build_l1_seen_urls_file(out_root: Path, topic: str, category: str, source: str, window_label: str) -> str:
-    state_dir = (
-        out_root
-        / sanitize_path_part(topic)
-        / "_state"
-        / sanitize_path_part(category)
-        / sanitize_path_part(source)
-    )
+    state_dir = out_root / "_state"
     state_dir.mkdir(parents=True, exist_ok=True)
-    return str((state_dir / f"{sanitize_path_part(window_label)}-seen-urls.txt").resolve())
+    file_name = f"{build_topic_source_dir_name(topic, source)}-{sanitize_path_part(window_label)}-seen-urls.txt"
+    return str((state_dir / file_name).resolve())
 
 
 def dedup_key_from_record(rec: Dict[str, Any]) -> str:
@@ -2148,7 +2106,6 @@ def main() -> int:
     news_cn_crawler = Path(__file__).resolve().parents[1] / "scripts" / "news_cn_crawler.py"
     farmer_crawler = Path(__file__).resolve().parents[1] / "scripts" / "farmer_crawler.py"
     sohu_crawler = Path(__file__).resolve().parents[1] / "scripts" / "sohu_crawler.py"
-    paper_people_crawler = Path(__file__).resolve().parents[1] / "scripts" / "paper_people_crawler.py"
     default_l2_project = str(
         (Path(__file__).resolve().parents[1] / "reference" / "workflow-complex" / "scripts" / "MediaCrawler").resolve()
     )
@@ -2283,7 +2240,7 @@ def main() -> int:
                     args,
                     override,
                     people_crawler,
-                    output_root=str((out_root / sanitize_path_part(args.topic)).resolve()),
+                    output_root=str(out_root.resolve()),
                     output_subdir=str(Path(category) / sanitize_path_part(source)),
                     crawl_all_pages=args.continuous,
                 )
@@ -2295,7 +2252,7 @@ def main() -> int:
                     args,
                     override,
                     news_cn_crawler,
-                    output_root=str((out_root / sanitize_path_part(args.topic)).resolve()),
+                    output_root=str(out_root.resolve()),
                     output_subdir=str(Path(category) / sanitize_path_part(source)),
                     crawl_all_pages=args.continuous,
                 )
@@ -2307,7 +2264,7 @@ def main() -> int:
                     args,
                     override,
                     farmer_crawler,
-                    output_root=str((out_root / sanitize_path_part(args.topic)).resolve()),
+                    output_root=str(out_root.resolve()),
                     output_subdir=str(Path(category) / sanitize_path_part(source)),
                     crawl_all_pages=args.continuous,
                 )
@@ -2319,20 +2276,9 @@ def main() -> int:
                     args,
                     override,
                     sohu_crawler,
-                    output_root=str((out_root / sanitize_path_part(args.topic)).resolve()),
+                    output_root=str(out_root.resolve()),
                     output_subdir=str(Path(category) / sanitize_path_part(source)),
                     crawl_all_pages=args.continuous,
-                )
-                l2_save_path = ""
-                cwd = None
-            elif route == "paper_people":
-                l1_count += 1
-                cmd = build_paper_people_command(
-                    args,
-                    override,
-                    paper_people_crawler,
-                    output_root=str((out_root / sanitize_path_part(args.topic)).resolve()),
-                    output_subdir=str(Path(category) / sanitize_path_part(source)),
                 )
                 l2_save_path = ""
                 cwd = None
@@ -2343,7 +2289,7 @@ def main() -> int:
                     args,
                     override,
                     l1_crawler,
-                    output_root=str((out_root / sanitize_path_part(args.topic)).resolve()),
+                    output_root=str(out_root.resolve()),
                     output_subdir=str(Path(category) / sanitize_path_part(source)),
                 )
                 l2_save_path = ""
@@ -2449,13 +2395,6 @@ def main() -> int:
                         run_cmd = set_cli_arg(run_cmd, "--query", window_query)
                         run_cmd = set_cli_arg(run_cmd, "--topic", args.topic)
                         run_cmd = set_cli_flag(run_cmd, "--crawl-all-pages", continuous_mode)
-                    elif route == "paper_people":
-                        effective_start = window_start.isoformat() if window_start is not None else datetime.now().date().isoformat()
-                        effective_end = window_end.isoformat() if window_end is not None else effective_start
-                        run_cmd = set_cli_arg(run_cmd, "--start-date", effective_start)
-                        run_cmd = set_cli_arg(run_cmd, "--end-date", effective_end)
-                        run_cmd = set_cli_arg(run_cmd, "--query", window_query)
-                        run_cmd = set_cli_arg(run_cmd, "--topic", args.topic)
                     else:
                         current_keywords = l2_keyword_batches[min(keyword_batch_idx, len(l2_keyword_batches) - 1)]
                         run_cmd = set_cli_arg(
@@ -2605,7 +2544,7 @@ def main() -> int:
                             continue
 
                         # Page-scanning special routes determine exhaustion inside their own crawler.
-                        if route in {"people", "news_cn", "farmer", "sohu", "paper_people"}:
+                        if route in {"people", "news_cn", "farmer", "sohu"}:
                             source_done = True
                             source_result["status"] = "partial"
                             source_result["message"] = (

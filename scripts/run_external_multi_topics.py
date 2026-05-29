@@ -66,6 +66,10 @@ def sanitize_path_part(name: str) -> str:
     return cleaned or "unknown"
 
 
+def topic_summary_path(root: Path, topic: str) -> Path:
+    return root / f"{sanitize_path_part(topic)}-topic-summary.json"
+
+
 def scan_topic_results_from_output(output_root: str) -> List[Dict[str, Any]]:
     if not output_root:
         return []
@@ -74,10 +78,8 @@ def scan_topic_results_from_output(output_root: str) -> List[Dict[str, Any]]:
         return []
 
     topic_results: List[Dict[str, Any]] = []
-    for child in sorted(root.iterdir(), key=lambda p: p.name):
-        if not child.is_dir():
-            continue
-        summary_path = child / "topic-summary.json"
+    for summary_path in sorted(root.glob("*-topic-summary.json"), key=lambda p: p.name):
+        child = root
         if not summary_path.exists():
             continue
         try:
@@ -270,8 +272,8 @@ def main() -> int:
             "topic": topic,
             "status": "pending",
             "exitCode": 0,
-            "topicPath": str((Path(output_root) / sanitize_path_part(topic)).resolve()) if output_root else "",
-            "topicSummaryPath": str((Path(output_root) / sanitize_path_part(topic) / "topic-summary.json").resolve()) if output_root else "",
+            "topicPath": str(Path(output_root).resolve()) if output_root else "",
+            "topicSummaryPath": str(topic_summary_path(Path(output_root), topic).resolve()) if output_root else "",
             "message": "",
         }
 

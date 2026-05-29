@@ -19,7 +19,7 @@ for candidate in (SCRIPT_DIR, ROOT_DIR):
     if candidate_text not in sys.path:
         sys.path.append(candidate_text)
 
-from scripts.output_overview import sanitize_path_part
+from scripts.output_overview import build_topic_source_dir_name, sanitize_path_part
 from scripts.run_by_source import load_params_file, load_source_config, parse_sources, resolve_route, resolve_source_category, write_topic_summary
 
 
@@ -60,7 +60,7 @@ def build_command(resolved: Dict[str, Any], source: str) -> List[str]:
 
 
 def source_output_dir(output_root: Path, topic: str, category: str, source: str) -> Path:
-    return output_root / sanitize_path_part(topic) / sanitize_path_part(category) / sanitize_path_part(source)
+    return output_root / build_topic_source_dir_name(topic, source)
 
 
 def load_json(path: Path) -> Dict[str, Any]:
@@ -188,7 +188,7 @@ def main() -> int:
         return 1
 
     output_root = Path(resolved["output_root"])
-    log_dir = output_root / sanitize_path_part(resolved["topic"]) / "_parallel_logs"
+    log_dir = output_root / f"{sanitize_path_part(resolved['topic'])}-parallel-logs"
     log_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"topic={resolved['topic']}")

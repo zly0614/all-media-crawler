@@ -77,6 +77,10 @@ def sanitize_path_part(name: str) -> str:
     return cleaned or "unknown"
 
 
+def topic_summary_path(root: Path, topic: str) -> Path:
+    return root / f"{sanitize_path_part(topic)}-topic-summary.json"
+
+
 def scan_topic_results_from_output(output_root: str) -> List[Dict[str, Any]]:
     if not output_root:
         return []
@@ -85,8 +89,8 @@ def scan_topic_results_from_output(output_root: str) -> List[Dict[str, Any]]:
         return []
 
     topic_results: List[Dict[str, Any]] = []
-    for summary_path in sorted(root.glob("*/topic-summary.json"), key=lambda p: p.parent.name):
-        child = summary_path.parent
+    for summary_path in sorted(root.glob("*-topic-summary.json"), key=lambda p: p.name):
+        child = root
         try:
             payload = json.loads(summary_path.read_text(encoding="utf-8"))
         except Exception:
@@ -224,8 +228,8 @@ def main() -> int:
             "topic": topic,
             "status": "pending",
             "exitCode": 0,
-            "topicPath": str((Path(resolved["output_root"]) / sanitize_path_part(topic)).resolve()),
-            "topicSummaryPath": str((Path(resolved["output_root"]) / sanitize_path_part(topic) / "topic-summary.json").resolve()),
+            "topicPath": str(Path(resolved["output_root"]).resolve()),
+            "topicSummaryPath": str(topic_summary_path(Path(resolved["output_root"]), topic).resolve()),
             "message": "",
         }
 

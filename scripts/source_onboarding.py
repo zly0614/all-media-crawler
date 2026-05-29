@@ -87,7 +87,7 @@ def infer_scope(source: str, scope_hint: str, existing: Dict[str, Any]) -> str:
 
     route = str(existing.get("route", "")).strip().lower()
     category = str(existing.get("category", "")).strip().lower()
-    if route in {"people", "news_cn", "farmer", "sohu", "paper_people"}:
+    if route in {"people", "news_cn", "farmer", "sohu"}:
         return "news"
     if route == "l1" and category and category != "external_sites":
         return "news"

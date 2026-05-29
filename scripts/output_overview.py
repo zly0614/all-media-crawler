@@ -16,13 +16,25 @@ def sanitize_path_part(name: str) -> str:
     return cleaned or "unknown"
 
 
+def build_topic_source_dir_name(topic: str, source: str) -> str:
+    return f"{sanitize_path_part(topic)}-{sanitize_path_part(source)}"
+
+
+def build_topic_summary_file_name(topic: str) -> str:
+    return f"{sanitize_path_part(topic)}-topic-summary.json"
+
+
 def normalize_title_text(text: str) -> str:
     return re.sub(r"[^\w\u4e00-\u9fff]+", "", re.sub(r"\s+", " ", text or "").strip().lower())
 
 
 def resolve_output_dir(topic: str, output_root: str = "", output_subdir: str = "") -> Path:
     base = Path(output_root) if output_root else Path.cwd()
-    return (base / Path(output_subdir)) if output_subdir else (base / sanitize_path_part(topic))
+    if output_subdir:
+        parts = [part for part in Path(output_subdir).parts if part not in ("", ".", "..")]
+        source = parts[-1] if parts else output_subdir
+        return base / build_topic_source_dir_name(topic, source)
+    return base / sanitize_path_part(topic)
 
 
 def dedup_records(records: List[Dict[str, object]]) -> List[Dict[str, object]]:

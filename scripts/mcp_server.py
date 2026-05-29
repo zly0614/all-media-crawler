@@ -76,16 +76,28 @@ def sanitize_path_part(name: str) -> str:
     return cleaned or "unknown"
 
 
+def topic_source_dir_name(topic: str, source: str) -> str:
+    return f"{sanitize_path_part(topic)}-{sanitize_path_part(source)}"
+
+
+def topic_summary_file_name(topic: str) -> str:
+    return f"{sanitize_path_part(topic)}-topic-summary.json"
+
+
+def scope_root(scope: str) -> Path:
+    return DEFAULT_OUTPUT_ROOT / scope
+
+
 def topic_dir(scope: str, topic: str) -> Path:
-    return DEFAULT_OUTPUT_ROOT / scope / sanitize_path_part(topic)
+    return scope_root(scope)
 
 
 def topic_summary_path(scope: str, topic: str) -> Path:
-    return topic_dir(scope, topic) / "topic-summary.json"
+    return topic_dir(scope, topic) / topic_summary_file_name(topic)
 
 
 def self_media_source_dir(topic: str, source: str) -> Path:
-    return topic_dir("self_media", topic) / "self_media" / sanitize_path_part(source)
+    return topic_dir("self_media", topic) / topic_source_dir_name(topic, source)
 
 
 def xhs_raw_window_dir(topic: str, source: str = "xiaohongshu.com") -> Path:
