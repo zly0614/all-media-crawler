@@ -170,16 +170,15 @@ def should_store_douyin_aweme(aweme_item: Dict) -> bool:
         return False
     if _looks_like_live_aweme(aweme_item):
         return False
-    note_images = _extract_note_image_list(aweme_item)
-    if not note_images:
-        return False
+    # Keep both image-text notes and regular videos. Douyin search is dominated by videos,
+    # and downstream filtering already removes unrelated or low-signal items.
     return True
 
 
 async def update_douyin_aweme(aweme_item: Dict):
     if not should_store_douyin_aweme(aweme_item):
         aweme_id = str(aweme_item.get("aweme_id", "")).strip()
-        utils.logger.info(f"[store.douyin.update_douyin_aweme] Skip non-image-text douyin aweme id:{aweme_id}")
+        utils.logger.info(f"[store.douyin.update_douyin_aweme] Skip unsupported douyin aweme id:{aweme_id}")
         return
     aweme_id = aweme_item.get("aweme_id")
     user_info = aweme_item.get("author", {})

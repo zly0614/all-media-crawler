@@ -40,6 +40,7 @@ from proxy.proxy_ip_pool import IpInfoModel, create_ip_pool
 from store import douyin as douyin_store
 from tools import utils
 from tools.cdp_browser import CDPBrowserManager
+from tools.manual_auth import exception_requires_manual_auth, wait_for_manual_auth
 from var import crawler_type_var, source_keyword_var
 
 from .client import DouYinClient
@@ -61,6 +62,19 @@ class DouYinCrawler(AbstractCrawler):
         self.ip_proxy_pool = None  # Proxy IP pool for automatic proxy refresh
         self.existing_aweme_ids: Set[str] = set()
         self.existing_aweme_comment_aweme_ids: Set[str] = set()
+        self.login_obj: Optional[DouYinLogin] = None
+
+    async def _ensure_manual_auth(self, reason: str) -> None:
+        if not config.ENABLE_MANUAL_AUTH_RECOVERY or self.login_obj is None:
+            raise RuntimeError(reason)
+        await wait_for_manual_auth(
+            platform_label="Douyin",
+            reason=reason,
+            is_ready=self.login_obj.is_logged_in_now,
+            prepare=self.login_obj.ensure_login_dialog_visible,
+            poll_interval_sec=config.MANUAL_AUTH_POLL_SEC,
+        )
+        await self.dy_client.update_cookies(browser_context=self.browser_context)
 
     def _iter_existing_records(self, item_type: str):
         if not config.SAVE_DATA_PATH:
@@ -160,17 +174,31 @@ class DouYinCrawler(AbstractCrawler):
 
             self.context_page = await self.browser_context.new_page()
             await self.context_page.goto(self.index_url)
+            await self.context_page.wait_for_timeout(3000)
+            try:
+                page_title = await self.context_page.title()
+            except Exception:
+                page_title = ""
+            if "验证码" in page_title:
+                utils.logger.warning("[DouYinCrawler.start] captcha interstitial detected on homepage, wait and reload once before searching")
+                await self.context_page.wait_for_timeout(5000)
+                await self.context_page.reload(wait_until="domcontentloaded")
+                await self.context_page.wait_for_timeout(3000)
+
+            self.login_obj = DouYinLogin(
+                login_type=config.LOGIN_TYPE,
+                login_phone="",  # you phone number
+                browser_context=self.browser_context,
+                context_page=self.context_page,
+                cookie_str=config.COOKIES,
+            )
+            if await self.login_obj.is_risk_verification_page():
+                utils.logger.warning("[DouYinCrawler.start] risk verification page still present after warm-up; entering interactive shell")
+                await self.login_obj.handle_risk_verification_shell()
 
             self.dy_client = await self.create_douyin_client(httpx_proxy_format)
             if not await self.dy_client.pong(browser_context=self.browser_context):
-                login_obj = DouYinLogin(
-                    login_type=config.LOGIN_TYPE,
-                    login_phone="",  # you phone number
-                    browser_context=self.browser_context,
-                    context_page=self.context_page,
-                    cookie_str=config.COOKIES,
-                )
-                await login_obj.begin()
+                await self.login_obj.begin()
                 await self.dy_client.update_cookies(browser_context=self.browser_context)
             crawler_type_var.set(config.CRAWLER_TYPE)
             if config.CRAWLER_TYPE == "search":
@@ -219,9 +247,17 @@ class DouYinCrawler(AbstractCrawler):
                     if posts_res.get("data") is None or posts_res.get("data") == []:
                         utils.logger.info(f"[DouYinCrawler.search] search douyin keyword: {keyword}, page: {page} is empty,{posts_res.get('data')}`")
                         break
-                except DataFetchError:
+                except DataFetchError as ex:
+                    if exception_requires_manual_auth(ex):
+                        await self._ensure_manual_auth(str(ex))
+                        continue
                     utils.logger.error(f"[DouYinCrawler.search] search douyin keyword: {keyword} failed")
                     break
+                except Exception as ex:
+                    if exception_requires_manual_auth(ex):
+                        await self._ensure_manual_auth(str(ex))
+                        continue
+                    raise
 
                 page += 1
                 if "data" not in posts_res:
@@ -327,18 +363,26 @@ class DouYinCrawler(AbstractCrawler):
     async def get_aweme_detail(self, aweme_id: str, semaphore: asyncio.Semaphore) -> Any:
         """Get note detail"""
         async with semaphore:
-            try:
-                result = await self.dy_client.get_video_by_id(aweme_id)
-                # Sleep after fetching aweme detail
-                await asyncio.sleep(config.CRAWLER_MAX_SLEEP_SEC)
-                utils.logger.info(f"[DouYinCrawler.get_aweme_detail] Sleeping for {config.CRAWLER_MAX_SLEEP_SEC} seconds after fetching aweme {aweme_id}")
-                return result
-            except DataFetchError as ex:
-                utils.logger.error(f"[DouYinCrawler.get_aweme_detail] Get aweme detail error: {ex}")
-                return None
-            except KeyError as ex:
-                utils.logger.error(f"[DouYinCrawler.get_aweme_detail] have not fund note detail aweme_id:{aweme_id}, err: {ex}")
-                return None
+            while True:
+                try:
+                    result = await self.dy_client.get_video_by_id(aweme_id)
+                    await asyncio.sleep(config.CRAWLER_MAX_SLEEP_SEC)
+                    utils.logger.info(f"[DouYinCrawler.get_aweme_detail] Sleeping for {config.CRAWLER_MAX_SLEEP_SEC} seconds after fetching aweme {aweme_id}")
+                    return result
+                except DataFetchError as ex:
+                    if exception_requires_manual_auth(ex):
+                        await self._ensure_manual_auth(str(ex))
+                        continue
+                    utils.logger.error(f"[DouYinCrawler.get_aweme_detail] Get aweme detail error: {ex}")
+                    return None
+                except KeyError as ex:
+                    utils.logger.error(f"[DouYinCrawler.get_aweme_detail] have not fund note detail aweme_id:{aweme_id}, err: {ex}")
+                    return None
+                except Exception as ex:
+                    if exception_requires_manual_auth(ex):
+                        await self._ensure_manual_auth(str(ex))
+                        continue
+                    raise
 
     async def batch_get_note_comments(self, aweme_list: List[str]) -> None:
         """
@@ -366,24 +410,32 @@ class DouYinCrawler(AbstractCrawler):
 
     async def get_comments(self, aweme_id: str, semaphore: asyncio.Semaphore) -> None:
         async with semaphore:
-            try:
-                # Pass the list of keywords to the get_aweme_all_comments method
-                # Use fixed crawling interval
-                crawl_interval = config.CRAWLER_MAX_SLEEP_SEC
-                await self.dy_client.get_aweme_all_comments(
-                    aweme_id=aweme_id,
-                    crawl_interval=crawl_interval,
-                    is_fetch_sub_comments=config.ENABLE_GET_SUB_COMMENTS,
-                    callback=douyin_store.batch_update_dy_aweme_comments,
-                    max_count=config.CRAWLER_MAX_COMMENTS_COUNT_SINGLENOTES,
-                )
-                self.existing_aweme_comment_aweme_ids.add(str(aweme_id).strip())
-                # Sleep after fetching comments
-                await asyncio.sleep(crawl_interval)
-                utils.logger.info(f"[DouYinCrawler.get_comments] Sleeping for {crawl_interval} seconds after fetching comments for aweme {aweme_id}")
-                utils.logger.info(f"[DouYinCrawler.get_comments] aweme_id: {aweme_id} comments have all been obtained and filtered ...")
-            except DataFetchError as e:
-                utils.logger.error(f"[DouYinCrawler.get_comments] aweme_id: {aweme_id} get comments failed, error: {e}")
+            while True:
+                try:
+                    crawl_interval = config.CRAWLER_MAX_SLEEP_SEC
+                    await self.dy_client.get_aweme_all_comments(
+                        aweme_id=aweme_id,
+                        crawl_interval=crawl_interval,
+                        is_fetch_sub_comments=config.ENABLE_GET_SUB_COMMENTS,
+                        callback=douyin_store.batch_update_dy_aweme_comments,
+                        max_count=config.CRAWLER_MAX_COMMENTS_COUNT_SINGLENOTES,
+                    )
+                    self.existing_aweme_comment_aweme_ids.add(str(aweme_id).strip())
+                    await asyncio.sleep(crawl_interval)
+                    utils.logger.info(f"[DouYinCrawler.get_comments] Sleeping for {crawl_interval} seconds after fetching comments for aweme {aweme_id}")
+                    utils.logger.info(f"[DouYinCrawler.get_comments] aweme_id: {aweme_id} comments have all been obtained and filtered ...")
+                    return
+                except DataFetchError as e:
+                    if exception_requires_manual_auth(e):
+                        await self._ensure_manual_auth(str(e))
+                        continue
+                    utils.logger.error(f"[DouYinCrawler.get_comments] aweme_id: {aweme_id} get comments failed, error: {e}")
+                    return
+                except Exception as ex:
+                    if exception_requires_manual_auth(ex):
+                        await self._ensure_manual_auth(str(ex))
+                        continue
+                    raise
 
     async def get_creators_and_videos(self) -> None:
         """

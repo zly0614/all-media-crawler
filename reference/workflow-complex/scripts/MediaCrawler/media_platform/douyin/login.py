@@ -20,6 +20,7 @@
 
 import asyncio
 import functools
+import re
 import sys
 from typing import Optional
 
@@ -50,28 +51,172 @@ class DouYinLogin(AbstractLogin):
         self.scan_qrcode_time = 60
         self.cookie_str = cookie_str
 
+    async def _page_title(self) -> str:
+        try:
+            return await self.context_page.title()
+        except Exception:
+            return ""
+
+    async def is_risk_verification_page(self) -> bool:
+        title = await self._page_title()
+        if "验证码中间页" in title or "楠岃瘉鐮佷腑闂撮〉" in title:
+            return True
+        try:
+            content = await self.context_page.content()
+        except Exception:
+            return False
+        return any(token in content for token in ("验证码", "captcha", "secsdk", "获取验证码", "短信验证码"))
+
+    async def is_logged_in_now(self) -> bool:
+        current_cookie = await self.browser_context.cookies()
+        _, cookie_dict = utils.convert_cookies(current_cookie)
+
+        for page in self.browser_context.pages:
+            try:
+                local_storage = await page.evaluate("() => window.localStorage")
+                if local_storage.get("HasUserLogin", "") == "1":
+                    return True
+            except Exception:
+                continue
+
+        if cookie_dict.get("LOGIN_STATUS") == "1":
+            return True
+
+        return bool(cookie_dict.get("sessionid") and cookie_dict.get("sid_tt"))
+
+    async def ensure_login_dialog_visible(self) -> None:
+        if await self.is_logged_in_now():
+            return
+        await self.popup_login_dialog()
+
+    async def _try_click_first(self, selectors) -> bool:
+        for selector in selectors:
+            try:
+                locator = self.context_page.locator(selector).first
+                if await locator.count() <= 0:
+                    continue
+                await locator.click(timeout=2000)
+                await asyncio.sleep(0.8)
+                return True
+            except Exception:
+                continue
+        return False
+
+    async def _try_fill_first(self, selectors, value: str) -> bool:
+        for selector in selectors:
+            try:
+                locator = self.context_page.locator(selector).first
+                if await locator.count() <= 0:
+                    continue
+                await locator.fill(value, timeout=2000)
+                await asyncio.sleep(0.3)
+                return True
+            except Exception:
+                continue
+        return False
+
+    async def prepare_sms_verification_shell(self) -> None:
+        await self._try_click_first([
+            "text=手机号登录",
+            "text=验证码登录",
+            "text=手机验证",
+            "xpath=//li[contains(., '验证码登录')]",
+            "xpath=//button[contains(., '验证码登录')]",
+        ])
+        if self.login_phone:
+            await self._try_fill_first([
+                "input[placeholder*='手机号']",
+                "input[placeholder*='手机号码']",
+                "input[inputmode='numeric']",
+            ], self.login_phone)
+        await self._try_click_first([
+            "text=获取验证码",
+            "text=发送验证码",
+            "xpath=//span[contains(., '获取验证码')]",
+            "xpath=//span[contains(., '发送验证码')]",
+            "xpath=//button[contains(., '获取验证码')]",
+            "xpath=//button[contains(., '发送验证码')]",
+        ])
+
+    async def prompt_for_sms_code_and_submit(self) -> bool:
+        if not sys.stdin or not sys.stdin.isatty():
+            utils.logger.warning("[DouYinLogin] stdin is not interactive, cannot prompt for SMS code")
+            return False
+
+        await self.prepare_sms_verification_shell()
+        for attempt in range(3):
+            code = input(">>> Douyin 风控页需要验证码。请输入短信验证码；若你已手动完成验证，直接回车继续：").strip()
+            if not code:
+                await asyncio.sleep(2)
+                if not await self.is_risk_verification_page():
+                    return True
+                continue
+
+            normalized = re.sub(r"\D+", "", code)
+            filled = await self._try_fill_first([
+                "input[placeholder*='验证码']",
+                "input[placeholder*='短信验证码']",
+                "input[maxlength='6']",
+                "input[inputmode='numeric']",
+                "input[type='tel']",
+                "input[type='text']",
+            ], normalized or code)
+            if not filled:
+                utils.logger.warning("[DouYinLogin] verification code input not found, please complete it manually in browser and press Enter")
+                continue
+
+            await self._try_click_first([
+                "text=登录",
+                "text=确定",
+                "text=提交",
+                "xpath=//button[contains(., '登录')]",
+                "xpath=//button[contains(., '确定')]",
+                "xpath=//button[contains(., '提交')]",
+            ])
+            await asyncio.sleep(3)
+            if not await self.is_risk_verification_page():
+                return True
+            utils.logger.warning(f"[DouYinLogin] verification page still present after code submit, retry {attempt + 1}/3")
+        return not await self.is_risk_verification_page()
+
+    async def handle_risk_verification_shell(self) -> bool:
+        if not await self.is_risk_verification_page():
+            return False
+        utils.logger.warning("[DouYinLogin] risk verification page detected, entering interactive SMS shell")
+        try:
+            handled = await self.prompt_for_sms_code_and_submit()
+        except EOFError:
+            handled = False
+        if handled:
+            await asyncio.sleep(2)
+        return handled
+
     async def begin(self):
         """
             Start login douyin website
             The verification accuracy of the slider verification is not very good... If there are no special requirements, it is recommended not to use Douyin login, or use cookie login
         """
 
-        # popup login dialog
-        await self.popup_login_dialog()
-
-        # select login type
-        if config.LOGIN_TYPE == "qrcode":
-            await self.login_by_qrcode()
-        elif config.LOGIN_TYPE == "phone":
-            await self.login_by_mobile()
-        elif config.LOGIN_TYPE == "cookie":
+        # Cookie login should inject cookies before touching the login dialog.
+        if config.LOGIN_TYPE == "cookie":
             await self.login_by_cookies()
         else:
-            raise ValueError("[DouYinLogin.begin] Invalid Login Type Currently only supported qrcode or phone or cookie ...")
+            # popup login dialog
+            await self.popup_login_dialog()
+
+            # select login type
+            if config.LOGIN_TYPE == "qrcode":
+                await self.login_by_qrcode()
+            elif config.LOGIN_TYPE == "phone":
+                await self.login_by_mobile()
+            else:
+                raise ValueError("[DouYinLogin.begin] Invalid Login Type Currently only supported qrcode or phone or cookie ...")
 
         # If the page redirects to the slider verification page, need to slide again
         await asyncio.sleep(6)
-        current_page_title = await self.context_page.title()
+        if await self.is_risk_verification_page():
+            await self.handle_risk_verification_shell()
+        current_page_title = await self._page_title()
         if "验证码中间页" in current_page_title:
             await self.check_page_display_slider(move_step=3, slider_level="hard")
 
@@ -104,6 +249,9 @@ class DouYinLogin(AbstractLogin):
                 await asyncio.sleep(0.1)
 
         if cookie_dict.get("LOGIN_STATUS") == "1":
+            return True
+
+        if cookie_dict.get("sessionid") and cookie_dict.get("sid_tt"):
             return True
 
         return False
@@ -266,9 +414,12 @@ class DouYinLogin(AbstractLogin):
     async def login_by_cookies(self):
         utils.logger.info("[DouYinLogin.login_by_cookies] Begin login douyin by cookie ...")
         for key, value in utils.convert_str_cookie_to_dict(self.cookie_str).items():
+            domain = ".bytedance.com" if key == "msToken" else ".douyin.com"
             await self.browser_context.add_cookies([{
                 'name': key,
                 'value': value,
-                'domain': ".douyin.com",
+                'domain': domain,
                 'path': "/"
             }])
+        await self.context_page.goto("https://www.douyin.com/", wait_until="domcontentloaded")
+        await asyncio.sleep(1)

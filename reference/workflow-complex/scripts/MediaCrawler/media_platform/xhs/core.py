@@ -39,6 +39,7 @@ from proxy.proxy_ip_pool import IpInfoModel, create_ip_pool
 from store import xhs as xhs_store
 from tools import utils
 from tools.cdp_browser import CDPBrowserManager
+from tools.manual_auth import exception_requires_manual_auth, wait_for_manual_auth
 from var import crawler_type_var, source_keyword_var
 
 from .client import XiaoHongShuClient
@@ -60,6 +61,19 @@ class XiaoHongShuCrawler(AbstractCrawler):
         self.user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
         self.cdp_manager = None
         self.ip_proxy_pool = None  # Proxy IP pool for automatic proxy refresh
+        self.login_obj: Optional[XiaoHongShuLogin] = None
+
+    async def _ensure_manual_auth(self, reason: str) -> None:
+        if not config.ENABLE_MANUAL_AUTH_RECOVERY or self.login_obj is None:
+            raise RuntimeError(reason)
+        await wait_for_manual_auth(
+            platform_label="Xiaohongshu",
+            reason=reason,
+            is_ready=self.login_obj.is_logged_in_now,
+            prepare=self.login_obj.ensure_login_dialog_visible,
+            poll_interval_sec=config.MANUAL_AUTH_POLL_SEC,
+        )
+        await self.xhs_client.update_cookies(browser_context=self.browser_context)
 
     async def start(self) -> None:
         playwright_proxy_format, httpx_proxy_format = None, None
@@ -94,17 +108,18 @@ class XiaoHongShuCrawler(AbstractCrawler):
             self.context_page = await self.browser_context.new_page()
             await self.context_page.goto(self.index_url)
 
+            self.login_obj = XiaoHongShuLogin(
+                login_type=config.LOGIN_TYPE,
+                login_phone="",  # input your phone number
+                browser_context=self.browser_context,
+                context_page=self.context_page,
+                cookie_str=config.COOKIES,
+            )
+
             # Create a client to interact with the Xiaohongshu website.
             self.xhs_client = await self.create_xhs_client(httpx_proxy_format)
             if not await self.xhs_client.pong():
-                login_obj = XiaoHongShuLogin(
-                    login_type=config.LOGIN_TYPE,
-                    login_phone="",  # input your phone number
-                    browser_context=self.browser_context,
-                    context_page=self.context_page,
-                    cookie_str=config.COOKIES,
-                )
-                await login_obj.begin()
+                await self.login_obj.begin()
                 await self.xhs_client.update_cookies(browser_context=self.browser_context)
 
             crawler_type_var.set(config.CRAWLER_TYPE)
@@ -177,9 +192,17 @@ class XiaoHongShuCrawler(AbstractCrawler):
                     # Sleep after each page navigation
                     await asyncio.sleep(config.CRAWLER_MAX_SLEEP_SEC)
                     utils.logger.info(f"[XiaoHongShuCrawler.search] Sleeping for {config.CRAWLER_MAX_SLEEP_SEC} seconds after page {page-1}")
-                except DataFetchError:
+                except DataFetchError as ex:
+                    if exception_requires_manual_auth(ex):
+                        await self._ensure_manual_auth(str(ex))
+                        continue
                     utils.logger.error("[XiaoHongShuCrawler.search] Get note detail error")
                     break
+                except Exception as ex:
+                    if exception_requires_manual_auth(ex):
+                        await self._ensure_manual_auth(str(ex))
+                        continue
+                    raise
 
     async def get_creators_and_notes(self) -> None:
         """Get creator's notes and retrieve their comment information."""
@@ -202,17 +225,28 @@ class XiaoHongShuCrawler(AbstractCrawler):
             except ValueError as e:
                 utils.logger.error(f"[XiaoHongShuCrawler.get_creators_and_notes] Failed to parse creator URL: {e}")
                 continue
+            except Exception as ex:
+                if exception_requires_manual_auth(ex):
+                    await self._ensure_manual_auth(str(ex))
+                    continue
+                raise
 
             # Use fixed crawling interval
             crawl_interval = config.CRAWLER_MAX_SLEEP_SEC
             # Get all note information of the creator
-            all_notes_list = await self.xhs_client.get_all_notes_by_creator(
-                user_id=user_id,
-                crawl_interval=crawl_interval,
-                callback=self.fetch_creator_notes_detail,
-                xsec_token=creator_info.xsec_token,
-                xsec_source=creator_info.xsec_source,
-            )
+            try:
+                all_notes_list = await self.xhs_client.get_all_notes_by_creator(
+                    user_id=user_id,
+                    crawl_interval=crawl_interval,
+                    callback=self.fetch_creator_notes_detail,
+                    xsec_token=creator_info.xsec_token,
+                    xsec_source=creator_info.xsec_source,
+                )
+            except Exception as ex:
+                if exception_requires_manual_auth(ex):
+                    await self._ensure_manual_auth(str(ex))
+                    continue
+                raise
 
             note_ids = []
             xsec_tokens = []
@@ -220,6 +254,7 @@ class XiaoHongShuCrawler(AbstractCrawler):
                 note_ids.append(note_item.get("note_id"))
                 xsec_tokens.append(note_item.get("xsec_token"))
             await self.batch_get_note_comments(note_ids, xsec_tokens)
+        
 
     async def fetch_creator_notes_detail(self, note_list: List[Dict]):
         """Concurrently obtain the specified post list and save the data"""
@@ -285,38 +320,56 @@ class XiaoHongShuCrawler(AbstractCrawler):
         Returns:
             Dict: note detail
         """
-        note_detail = None
         utils.logger.info(f"[get_note_detail_async_task] Begin get note detail, note_id: {note_id}")
         async with semaphore:
-            try:
+            while True:
                 try:
-                    note_detail = await self.xhs_client.get_note_by_id(note_id, xsec_source, xsec_token)
-                except RetryError:
-                    pass
+                    note_detail = None
+                    try:
+                        note_detail = await self.xhs_client.get_note_by_id(note_id, xsec_source, xsec_token)
+                    except RetryError:
+                        pass
 
-                if not note_detail:
-                    note_detail = await self.xhs_client.get_note_by_id_from_html(note_id, xsec_source, xsec_token,
-                                                                                 enable_cookie=True)
                     if not note_detail:
-                        raise Exception(f"[get_note_detail_async_task] Failed to get note detail, Id: {note_id}")
+                        note_detail = await self.xhs_client.get_note_by_id_from_html(
+                            note_id,
+                            xsec_source,
+                            xsec_token,
+                            enable_cookie=True,
+                        )
+                        if not note_detail:
+                            raise Exception(f"[get_note_detail_async_task] Failed to get note detail, Id: {note_id}")
 
-                note_detail.update({"xsec_token": xsec_token, "xsec_source": xsec_source})
+                    note_detail.update({"xsec_token": xsec_token, "xsec_source": xsec_source})
 
-                # Sleep after fetching note detail
-                await asyncio.sleep(config.CRAWLER_MAX_SLEEP_SEC)
-                utils.logger.info(f"[get_note_detail_async_task] Sleeping for {config.CRAWLER_MAX_SLEEP_SEC} seconds after fetching note {note_id}")
-
-                return note_detail
-
-            except NoteNotFoundError as ex:
-                utils.logger.warning(f"[XiaoHongShuCrawler.get_note_detail_async_task] Note not found: {note_id}, {ex}")
-                return None
-            except DataFetchError as ex:
-                utils.logger.error(f"[XiaoHongShuCrawler.get_note_detail_async_task] Get note detail error: {ex}")
-                return None
-            except KeyError as ex:
-                utils.logger.error(f"[XiaoHongShuCrawler.get_note_detail_async_task] have not fund note detail note_id:{note_id}, err: {ex}")
-                return None
+                    await asyncio.sleep(config.CRAWLER_MAX_SLEEP_SEC)
+                    utils.logger.info(
+                        f"[get_note_detail_async_task] Sleeping for {config.CRAWLER_MAX_SLEEP_SEC} seconds after fetching note {note_id}"
+                    )
+                    return note_detail
+                except NoteNotFoundError as ex:
+                    utils.logger.warning(
+                        f"[XiaoHongShuCrawler.get_note_detail_async_task] Note not found: {note_id}, {ex}"
+                    )
+                    return None
+                except DataFetchError as ex:
+                    if exception_requires_manual_auth(ex):
+                        await self._ensure_manual_auth(str(ex))
+                        continue
+                    utils.logger.error(
+                        f"[XiaoHongShuCrawler.get_note_detail_async_task] Get note detail error: {ex}"
+                    )
+                    return None
+                except KeyError as ex:
+                    utils.logger.error(
+                        f"[XiaoHongShuCrawler.get_note_detail_async_task] have not fund note detail note_id:{note_id}, err: {ex}"
+                    )
+                    return None
+                except Exception as ex:
+                    if exception_requires_manual_auth(ex):
+                        await self._ensure_manual_auth(str(ex))
+                        continue
+                    raise
 
     async def batch_get_note_comments(self, note_list: List[str], xsec_tokens: List[str]):
         """Batch get note comments"""
@@ -338,20 +391,33 @@ class XiaoHongShuCrawler(AbstractCrawler):
     async def get_comments(self, note_id: str, xsec_token: str, semaphore: asyncio.Semaphore):
         """Get note comments with keyword filtering and quantity limitation"""
         async with semaphore:
-            utils.logger.info(f"[XiaoHongShuCrawler.get_comments] Begin get note id comments {note_id}")
-            # Use fixed crawling interval
-            crawl_interval = config.CRAWLER_MAX_SLEEP_SEC
-            await self.xhs_client.get_note_all_comments(
-                note_id=note_id,
-                xsec_token=xsec_token,
-                crawl_interval=crawl_interval,
-                callback=xhs_store.batch_update_xhs_note_comments,
-                max_count=config.CRAWLER_MAX_COMMENTS_COUNT_SINGLENOTES,
-            )
+            while True:
+                try:
+                    utils.logger.info(f"[XiaoHongShuCrawler.get_comments] Begin get note id comments {note_id}")
+                    crawl_interval = config.CRAWLER_MAX_SLEEP_SEC
+                    await self.xhs_client.get_note_all_comments(
+                        note_id=note_id,
+                        xsec_token=xsec_token,
+                        crawl_interval=crawl_interval,
+                        callback=xhs_store.batch_update_xhs_note_comments,
+                        max_count=config.CRAWLER_MAX_COMMENTS_COUNT_SINGLENOTES,
+                    )
 
-            # Sleep after fetching comments
-            await asyncio.sleep(crawl_interval)
-            utils.logger.info(f"[XiaoHongShuCrawler.get_comments] Sleeping for {crawl_interval} seconds after fetching comments for note {note_id}")
+                    await asyncio.sleep(crawl_interval)
+                    utils.logger.info(
+                        f"[XiaoHongShuCrawler.get_comments] Sleeping for {crawl_interval} seconds after fetching comments for note {note_id}"
+                    )
+                    return
+                except DataFetchError as ex:
+                    if exception_requires_manual_auth(ex):
+                        await self._ensure_manual_auth(str(ex))
+                        continue
+                    raise
+                except Exception as ex:
+                    if exception_requires_manual_auth(ex):
+                        await self._ensure_manual_auth(str(ex))
+                        continue
+                    raise
 
     async def create_xhs_client(self, httpx_proxy: Optional[str]) -> XiaoHongShuClient:
         """Create Xiaohongshu client"""

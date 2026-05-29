@@ -20,6 +20,7 @@
 import asyncio
 import copy
 import json
+import re
 import urllib.parse
 from typing import TYPE_CHECKING, Any, Callable, Dict, Union, Optional
 
@@ -73,6 +74,38 @@ class DouYinClient(AbstractApiClient, ProxyRefreshMixin):
             return
         headers = headers or self.headers
         local_storage: Dict = await self.playwright_page.evaluate("() => window.localStorage")  # type: ignore
+        browser_env: Dict = await self.playwright_page.evaluate(
+            """() => {
+                const nav = window.navigator || {};
+                const conn = nav.connection || {};
+                const screenInfo = window.screen || {};
+                return {
+                    language: nav.language || "zh-CN",
+                    platform: nav.platform || "",
+                    userAgent: nav.userAgent || "",
+                    online: typeof nav.onLine === "boolean" ? nav.onLine : true,
+                    hardwareConcurrency: nav.hardwareConcurrency || 8,
+                    deviceMemory: nav.deviceMemory || 8,
+                    screenWidth: screenInfo.width || 1920,
+                    screenHeight: screenInfo.height || 1080,
+                    effectiveType: conn.effectiveType || "4g",
+                    rtt: conn.rtt || 50,
+                };
+            }"""
+        )  # type: ignore
+        user_agent = str(browser_env.get("userAgent", "") or headers.get("User-Agent", ""))
+        platform_name = str(browser_env.get("platform", "") or "")
+        browser_version_match = re.search(r"Chrome/([\d.]+)", user_agent)
+        browser_version = browser_version_match.group(1) if browser_version_match else "0.0.0.0"
+        os_name = "Windows"
+        os_version = "10"
+        if "Mac OS X" in user_agent or "MacIntel" in platform_name:
+            os_name = "Mac OS"
+            mac_version = re.search(r"Mac OS X ([\d_]+)", user_agent)
+            os_version = mac_version.group(1).replace("_", ".") if mac_version else "10.15.7"
+        elif "Linux" in user_agent or "Linux" in platform_name:
+            os_name = "Linux"
+            os_version = "0"
         common_params = {
             "device_platform": "webapp",
             "aid": "6383",
@@ -82,24 +115,24 @@ class DouYinClient(AbstractApiClient, ProxyRefreshMixin):
             "update_version_code": "170400",
             "pc_client_type": "1",
             "cookie_enabled": "true",
-            "browser_language": "zh-CN",
-            "browser_platform": "MacIntel",
+            "browser_language": str(browser_env.get("language", "zh-CN")),
+            "browser_platform": platform_name or "Win32",
             "browser_name": "Chrome",
-            "browser_version": "125.0.0.0",
-            "browser_online": "true",
+            "browser_version": browser_version,
+            "browser_online": "true" if bool(browser_env.get("online", True)) else "false",
             "engine_name": "Blink",
-            "os_name": "Mac OS",
-            "os_version": "10.15.7",
-            "cpu_core_num": "8",
-            "device_memory": "8",
-            "engine_version": "109.0",
+            "os_name": os_name,
+            "os_version": os_version,
+            "cpu_core_num": str(browser_env.get("hardwareConcurrency", 8) or 8),
+            "device_memory": str(browser_env.get("deviceMemory", 8) or 8),
+            "engine_version": browser_version,
             "platform": "PC",
-            "screen_width": "2560",
-            "screen_height": "1440",
-            'effective_type': '4g',
-            "round_trip_time": "50",
+            "screen_width": str(browser_env.get("screenWidth", 1920) or 1920),
+            "screen_height": str(browser_env.get("screenHeight", 1080) or 1080),
+            "effective_type": str(browser_env.get("effectiveType", "4g") or "4g"),
+            "round_trip_time": str(browser_env.get("rtt", 50) or 50),
             "webid": get_web_id(),
-            "msToken": local_storage.get("xmst"),
+            "msToken": local_storage.get("xmst") or self.cookie_dict.get("msToken", ""),
         }
         params.update(common_params)
         query_string = urllib.parse.urlencode(params)

@@ -48,6 +48,38 @@ class XiaoHongShuLogin(AbstractLogin):
         self.login_phone = login_phone
         self.cookie_str = cookie_str
 
+    async def is_captcha_page(self) -> bool:
+        try:
+            content = await self.context_page.content()
+        except Exception:
+            return False
+        return "请通过验证" in content or "captcha" in content.lower()
+
+    async def is_logged_in_now(self) -> bool:
+        try:
+            user_profile_selector = "xpath=//a[contains(@href, '/user/profile/')]//span[text()='我']"
+            if await self.context_page.is_visible(user_profile_selector, timeout=500):
+                return True
+        except Exception:
+            pass
+
+        current_cookie = await self.browser_context.cookies()
+        _, cookie_dict = utils.convert_cookies(current_cookie)
+        return bool(cookie_dict.get("web_session"))
+
+    async def ensure_login_dialog_visible(self) -> None:
+        if await self.is_logged_in_now():
+            return
+        try:
+            login_button_ele = self.context_page.locator(
+                "xpath=//*[@id='app']/div[1]/div[2]/div[1]/ul/div[1]/button"
+            )
+            if await login_button_ele.count() > 0:
+                await login_button_ele.click()
+                await asyncio.sleep(0.8)
+        except Exception:
+            pass
+
     @retry(stop=stop_after_attempt(600), wait=wait_fixed(1), retry=retry_if_result(lambda value: value is False))
     async def check_login_state(self, no_logged_in_session: str) -> bool:
         """

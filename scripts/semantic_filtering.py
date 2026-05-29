@@ -409,7 +409,6 @@ def _looks_like_social_noise(text: str) -> bool:
         return True
     noise_tokens = (
         "微博",
-        "消息",
         "笑死",
         "笑晕",
         "晚安",
