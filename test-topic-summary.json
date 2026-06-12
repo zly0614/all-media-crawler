@@ -1,0 +1,27 @@
+{
+  "topic": "test",
+  "topicPath": "/data/zhangly/all-media-crawler",
+  "updatedAt": "2026-06-05T13:40:17",
+  "sourceCount": 1,
+  "succeeded": 0,
+  "failed": 0,
+  "sources": [
+    {
+      "source": "people.com.cn",
+      "category": "people",
+      "route": "people",
+      "platform": "",
+      "outputPath": "/data/zhangly/all-media-crawler/test-people.com.cn",
+      "status": "dry_run",
+      "required": 50,
+      "achieved": 0,
+      "attempts": 1,
+      "windows": [
+        "ALL_TIME"
+      ],
+      "message": "dry run only, window=ALL_TIME",
+      "exitCode": 0,
+      "summaryPath": ""
+    }
+  ]
+}

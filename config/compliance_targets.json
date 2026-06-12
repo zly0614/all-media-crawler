@@ -1,0 +1,110 @@
+{
+  "people.com.cn": {
+    "termsOfService": ["http://www.people.com.cn/GB/59657/index.html", "https://www.people.com.cn/GB/59657/index.html"],
+    "privacyPolicy": [],
+    "copyrightNotice": ["http://www.people.com.cn/GB/59657/index.html", "https://www.people.com.cn/GB/59657/index.html"],
+    "legalNotice": []
+  },
+  "news.cn": {
+    "termsOfService": [],
+    "privacyPolicy": [],
+    "copyrightNotice": [],
+    "legalNotice": []
+  },
+  "cctv.com": {
+    "termsOfService": ["https://www.cctv.com/special/ts/2016/06/art118146/index.shtml"],
+    "privacyPolicy": [],
+    "copyrightNotice": ["https://www.cctv.com/special/ts/2016/06/art118146/index.shtml"],
+    "legalNotice": []
+  },
+  "chinanews.com.cn": {
+    "termsOfService": [],
+    "privacyPolicy": [],
+    "copyrightNotice": [],
+    "legalNotice": []
+  },
+  "farmer.com.cn": {
+    "termsOfService": [],
+    "privacyPolicy": [],
+    "copyrightNotice": [],
+    "legalNotice": []
+  },
+  "sohu.com": {
+    "termsOfService": ["https://www.sohu.com/sohu/259104374_99969880"],
+    "privacyPolicy": ["https://www.sohu.com/privacy"],
+    "copyrightNotice": [],
+    "legalNotice": []
+  },
+  "weibo.com": {
+    "termsOfService": ["https://www.weibo.com/signup/v5/protocol"],
+    "privacyPolicy": ["https://www.weibo.com/signup/v5/privacy"],
+    "copyrightNotice": [],
+    "legalNotice": []
+  },
+  "douyin.com": {
+    "termsOfService": ["https://www.douyin.com/agreement"],
+    "privacyPolicy": ["https://www.douyin.com/privacy"],
+    "copyrightNotice": [],
+    "legalNotice": []
+  },
+  "douyin": {
+    "termsOfService": ["https://www.douyin.com/agreement"],
+    "privacyPolicy": ["https://www.douyin.com/privacy"],
+    "copyrightNotice": [],
+    "legalNotice": []
+  },
+  "xiaohongshu.com": {
+    "termsOfService": ["https://www.xiaohongshu.com/terms"],
+    "privacyPolicy": ["https://www.xiaohongshu.com/privacy"],
+    "copyrightNotice": [],
+    "legalNotice": []
+  },
+  "xiaohongshu": {
+    "termsOfService": ["https://www.xiaohongshu.com/terms"],
+    "privacyPolicy": ["https://www.xiaohongshu.com/privacy"],
+    "copyrightNotice": [],
+    "legalNotice": []
+  },
+  "zhihu.com": {
+    "termsOfService": ["https://www.zhihu.com/terms"],
+    "privacyPolicy": ["https://www.zhihu.com/privacy"],
+    "copyrightNotice": [],
+    "legalNotice": []
+  },
+  "zhihu": {
+    "termsOfService": ["https://www.zhihu.com/terms"],
+    "privacyPolicy": ["https://www.zhihu.com/privacy"],
+    "copyrightNotice": [],
+    "legalNotice": []
+  },
+  "kuaishou.com": {
+    "termsOfService": ["https://www.kuaishou.com/about/policy"],
+    "privacyPolicy": [],
+    "copyrightNotice": [],
+    "legalNotice": []
+  },
+  "kuaishou": {
+    "termsOfService": ["https://www.kuaishou.com/about/policy"],
+    "privacyPolicy": [],
+    "copyrightNotice": [],
+    "legalNotice": []
+  },
+  "bilibili.com": {
+    "termsOfService": ["https://www.bilibili.com/protocal/licence.html"],
+    "privacyPolicy": ["https://www.bilibili.com/blackboard/privacy.html"],
+    "copyrightNotice": [],
+    "legalNotice": []
+  },
+  "bilibili": {
+    "termsOfService": ["https://www.bilibili.com/protocal/licence.html"],
+    "privacyPolicy": ["https://www.bilibili.com/blackboard/privacy.html"],
+    "copyrightNotice": [],
+    "legalNotice": []
+  },
+  "tieba": {
+    "termsOfService": [],
+    "privacyPolicy": [],
+    "copyrightNotice": [],
+    "legalNotice": []
+  }
+}

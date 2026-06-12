@@ -15,9 +15,11 @@
 
 ## 当前结构统计
 
-- `scripts/` 下保留 Python 脚本：`18`
-- 核心采集/评估脚本：`10`
+- `scripts/` 下 Python 脚本：`28`
+- 核心采集/评估/基础模块脚本：`18`
+  - 含模块拆分后的新文件（`router.py`, `l1_builder.py`, `l2_builder.py`, `dedup.py`, `l2_normalizer.py`, `pipeline.py`, `output_paths.py`, `base_site_crawler.py`）
 - 编排/服务层脚本：`8`
+- 来源合规扫描脚本：`1`（`compliance_scanner.py`）
 - 已删除的历史脚本：`6`
   - `paper_people_crawler.py`
   - `l1_source_probe.py`
@@ -42,6 +44,10 @@
    - 解析 `Allow / Disallow / Crawl-delay`
    - 输出策略建议
    - 严格站点给出更保守的抓取方案
+3. `scripts/compliance_scanner.py`
+   - 合规扫描引擎（法律声明解析 + 风险评估）
+   - 覆盖 robots.txt / ToS / 隐私政策 / 版权声明
+   - 输出到 `output/_compliance/registry.json`
 
 ### 2. 按来源抓取
 
@@ -52,15 +58,35 @@
 它负责：
 
 - 读取参数和来源配置
-- 判断来源路由
-- 调起对应抓取脚本
+- 调用拆分后的模块完成路由、命令构建、去重
 - 控制窗口、重试、结果目录
 - 写 `topic-summary.json`
 
-路由分为两类：
+内部模块（2026-06 重构拆分）：
 
-- 新闻/公开站点
-- 自媒体/平台型来源
+| 模块 | 职责 |
+|------|------|
+| `router.py` | 路由解析、source 分类、配置加载 |
+| `l1_builder.py` | 新闻站点（people/news_cn/farmer/sohu/L1）命令构建 |
+| `l2_builder.py` | 自媒体（L2）命令构建、关键字批处理 |
+| `dedup.py` | L1/L2 去重逻辑 |
+| `l2_normalizer.py` | L2 输出规范化 → article 目录 |
+| `pipeline.py` | 编排工具函数（配置加载、时间窗口、汇总） |
+
+路由分为三类：
+
+- L1 新闻/公开站点
+- L2 自媒体/平台型来源
+- 专用站点（people/news_cn/farmer/sohu）
+
+四个专用爬虫已统一继承 `base_site_crawler.py` 基类：
+
+| 爬虫 | 基类 |
+|------|------|
+| `people_crawler.py` | `BaseSiteCrawler` |
+| `news_cn_crawler.py` | `BaseSiteCrawler` |
+| `farmer_crawler.py` | `BaseSiteCrawler` |
+| `sohu_crawler.py` | `BaseSiteCrawler` |
 
 ### 3. 结果评估
 
@@ -84,12 +110,33 @@
 - `scripts/run_by_source.py`
   - 总控入口
   - 负责来源路由、命令拼装、执行、后处理、汇总
+  - 内部逻辑已拆分为以下子模块
+- `scripts/router.py`
+  - 路由解析、source 分类、配置加载
+- `scripts/l1_builder.py`
+  - L1 / people / news_cn / farmer / sohu 命令构建
+- `scripts/l2_builder.py`
+  - L2 命令构建、关键字构建、config 覆盖注入
+- `scripts/dedup.py`
+  - L1/L2 去重逻辑、L2 内容辅助函数
+- `scripts/l2_normalizer.py`
+  - L2 输出规范化 → article 目录
+- `scripts/pipeline.py`
+  - 编排工具函数（配置加载、时间窗口、汇总）
+- `scripts/output_paths.py`
+  - 路径构建逻辑集中管理
+- `scripts/base_site_crawler.py`
+  - 爬虫基类（Session 管理、HTML 获取、文本评分、输出保存）
 - `scripts/source_onboarding.py`
   - 新来源接入入口
   - 输入域名，输出候选来源配置
 - `scripts/analyze_source_policies.py`
   - `robots.txt` 合规分析
   - 输出建议抓取策略
+- `scripts/compliance_scanner.py`
+  - 合规扫描引擎
+  - 自动扫描 robots.txt / ToS / 隐私 / 版权 / 法律声明
+  - 输出合规风险评估
 - `scripts/content_tagging.py`
   - 内容打标与规则过滤
 - `scripts/semantic_filtering.py`
@@ -107,6 +154,8 @@
   - 人工辅助登录等待逻辑
 
 ### 站点专用抓取脚本
+
+均已统一继承 `scripts/base_site_crawler.py` 基类：
 
 - `scripts/people_crawler.py`
   - `people.com.cn`
@@ -172,6 +221,10 @@ python scripts/rest_api_server.py
 
 ## 输出结果
 
+合规扫描输出：
+
+- `output/_compliance/registry.json` — 全来源合规台账
+
 主题级输出：
 
 - `output/<topic>/topic-summary.json`
@@ -189,7 +242,7 @@ python scripts/rest_api_server.py
 
 这个仓库现在的最小可理解结构可以概括成一句话：
 
-`source_onboarding/analyze_source_policies -> run_by_source -> 站点或平台抓取脚本 -> content_tagging/semantic_filtering -> output_overview/summary`
+`onboarding → compliance_scanner / analyze_source_policies → run_by_source → 站点或平台抓取脚本 → content_tagging/semantic_filtering → output_overview/summary`
 
 如果后续继续精简，优先只动两类文件：
 

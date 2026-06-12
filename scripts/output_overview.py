@@ -10,31 +10,16 @@ from typing import Dict, List, Set, Tuple
 from datetime import datetime
 
 
-def sanitize_path_part(name: str) -> str:
-    cleaned = re.sub(r'[\\/:*?"<>|]+', "_", (name or "").strip())
-    cleaned = re.sub(r"\s+", "_", cleaned)
-    return cleaned or "unknown"
-
-
-def build_topic_source_dir_name(topic: str, source: str) -> str:
-    return f"{sanitize_path_part(topic)}-{sanitize_path_part(source)}"
-
-
-def build_topic_summary_file_name(topic: str) -> str:
-    return f"{sanitize_path_part(topic)}-topic-summary.json"
+from scripts.output_paths import (
+    build_topic_source_dir_name,
+    build_topic_summary_file_name,
+    resolve_output_dir,
+    sanitize_path_part,
+)
 
 
 def normalize_title_text(text: str) -> str:
-    return re.sub(r"[^\w\u4e00-\u9fff]+", "", re.sub(r"\s+", " ", text or "").strip().lower())
-
-
-def resolve_output_dir(topic: str, output_root: str = "", output_subdir: str = "") -> Path:
-    base = Path(output_root) if output_root else Path.cwd()
-    if output_subdir:
-        parts = [part for part in Path(output_subdir).parts if part not in ("", ".", "..")]
-        source = parts[-1] if parts else output_subdir
-        return base / build_topic_source_dir_name(topic, source)
-    return base / sanitize_path_part(topic)
+    return re.sub(r"[^\w一-鿿]+", "", re.sub(r"\s+", " ", text or "").strip().lower())
 
 
 def dedup_records(records: List[Dict[str, object]]) -> List[Dict[str, object]]:
